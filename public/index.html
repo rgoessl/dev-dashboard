@@ -20,6 +20,7 @@
     --amber: light-dark(#bf8700, #d29922);
     --gray: light-dark(#8c959f, #6e7681);
     --purple: light-dark(#8250df, #a371f7);
+    --vapor: linear-gradient(110deg, #ff71ce, #01cdfe, #05ffa1, #b967ff, #ff71ce);
   }
   * { box-sizing: border-box; }
   body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); max-width: 920px; margin: 0 auto; padding: 2rem 1rem 4rem; line-height: 1.4; }
@@ -60,11 +61,20 @@
   summary { cursor: pointer; font-weight: 600; font-size: .95rem; padding: .3rem 0; color: var(--text); }
   summary:hover { color: var(--accent); }
   #mine .body { flex: 1; min-width: 0; }
-  .ci { flex-shrink: 0; width: 1.4rem; height: 1.4rem; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; color: #fff; font-size: .8rem; font-weight: 700; }
-  .ci.passed { background: var(--green); }
-  .ci.failed { background: var(--red); }
-  .ci.running { background: var(--amber); animation: pulse 1.5s infinite; }
-  .ci.none { background: var(--gray); opacity: .5; }
+  .ci-pill { display: inline-flex; align-items: center; gap: .3rem; font-size: .7rem; font-weight: 600; padding: .05rem .5rem; border-radius: 1rem; margin-left: .5rem; background: var(--subtle); color: var(--muted); border: 1px solid var(--border); vertical-align: middle; }
+  .ci-pill::before { content: ""; width: .5rem; height: .5rem; border-radius: 50%; background: var(--gray); }
+  .ci-pill.passed::before { background: var(--green); }
+  .ci-pill.failed::before { background: var(--red); }
+  .ci-pill.running::before { background: var(--amber); animation: pulse 1.5s infinite; }
+  li.ready { border: 2px solid transparent; padding: calc(.7rem - 1px) calc(.9rem - 1px); background: linear-gradient(var(--card), var(--card)) padding-box, var(--vapor) border-box; background-size: 100% 100%, 200% 100%; animation: vapor 5s linear infinite; box-shadow: 0 0 12px #ff71ce55, 0 0 26px #01cdfe33; }
+  li.ready:hover { border-color: transparent; }
+  @keyframes vapor { to { background-position: 0 0, 200% 0; } }
+  @keyframes vapor-label { to { background-position: 200% 0; } }
+  .ready-group { margin: .5rem 0 1.5rem; padding: .25rem .9rem .5rem; border-radius: 12px; border: 1px dashed #b967ff88; background: linear-gradient(135deg, #ff71ce14, #01cdfe14 50%, #b967ff14); }
+  h3.ready-heading { display: flex; align-items: center; justify-content: center; gap: .7rem; margin: .5rem 0; font: 800 1.05rem system-ui, sans-serif; letter-spacing: .25em; text-transform: uppercase; opacity: 1; background: var(--vapor); background-size: 200% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: vapor-label 5s linear infinite; filter: drop-shadow(0 0 8px #ff71ce66); }
+  h3.ready-heading::before, h3.ready-heading::after { content: "\2726"; font-size: .9em; }
+  @media (prefers-reduced-motion: reduce) { li.ready, h3.ready-heading { animation: none; } }
+  @media (prefers-reduced-motion: reduce) { li.ready, .label.ready-label { animation: none; } }
   @keyframes pulse { 50% { opacity: .4; } }
   .reviewers { display: flex; gap: .5rem; flex-shrink: 0; }
   .reviewer { position: relative; width: 26px; height: 26px; }
@@ -142,6 +152,10 @@ function notifyMine(mine, enabled) {
       const pr = next.get(id);
       if (!pr) continue;
       const label = `${pr.title}\n${pr.repo}#${pr.number}`;
+      if (pr.ready && !old.ready) {
+        notify("Ready to merge", label, pr.url, `${id}:ready`);
+        continue;
+      }
       if (pr.ci !== old.ci && (pr.ci === "passed" || pr.ci === "failed")) {
         notify(`CI ${pr.ci}`, label, pr.url, `${id}:ci:${pr.ci}`);
       }
@@ -205,7 +219,6 @@ function render(state) {
   renderMine(state.mine || []);
 }
 
-const CI_ICON = { passed: "\u2713", failed: "\u2715", running: "\u2022", none: "" };
 const REVIEW_BADGE = { waiting: "\u2026", commented: "\u2022", changes: "!", approved: "\u2713" };
 const REVIEW_TITLE = { waiting: "waiting for review", commented: "commented", changes: "changes requested", approved: "approved" };
 
@@ -214,28 +227,37 @@ function renderMine(mine) {
   document.getElementById("mine-count").textContent = mine.length || "";
 
   const byRepo = new Map();
-  for (const pr of mine) {
+  for (const pr of mine.filter((p) => !p.ready)) {
     if (!byRepo.has(pr.repo)) byRepo.set(pr.repo, []);
     byRepo.get(pr.repo).push(pr);
   }
   const repos = [...byRepo.keys()].sort((a, b) => a.localeCompare(b));
-  document.getElementById("mine-groups").replaceChildren(...repos.flatMap((repo) => {
+  const groups = repos.flatMap((repo) => {
     const h = document.createElement("h3");
     h.textContent = `${repo} (${byRepo.get(repo).length})`;
     const list = document.createElement("ul");
-    list.append(...byRepo.get(repo).map(renderMinePR));
+    list.append(...byRepo.get(repo).map((pr) => renderMinePR(pr, false)));
     return [h, list];
-  }));
+  });
+
+  const ready = mine.filter((p) => p.ready);
+  if (ready.length) {
+    const box = document.createElement("div");
+    box.className = "ready-group";
+    const h = document.createElement("h3");
+    h.className = "ready-heading";
+    h.textContent = "Ready to merge";
+    const list = document.createElement("ul");
+    list.append(...ready.map((pr) => renderMinePR(pr, true)));
+    box.append(h, list);
+    groups.unshift(box);
+  }
+  document.getElementById("mine-groups").replaceChildren(...groups);
 }
 
-function renderMinePR(pr) {
+function renderMinePR(pr, showRepo) {
   const li = document.createElement("li");
-
-  const ci = document.createElement("span");
-  const ciState = pr.ci || "none";
-  ci.className = `ci ${ciState}`;
-  ci.textContent = CI_ICON[ciState];
-  ci.title = pr.ci ? `CI ${pr.ci}` : "no CI";
+  if (pr.ready) li.className = "ready";
 
   const body = document.createElement("div");
   body.className = "body";
@@ -253,7 +275,14 @@ function renderMinePR(pr) {
   }
   const meta = document.createElement("div");
   meta.className = "meta";
-  meta.textContent = `#${pr.number} · opened ${ago(pr.createdAt)} · updated ${ago(pr.updatedAt)}`;
+  meta.textContent = `${showRepo ? pr.repo : ""}#${pr.number} · opened ${ago(pr.createdAt)} · updated ${ago(pr.updatedAt)}`;
+  if (pr.ci) {
+    const pill = document.createElement("span");
+    pill.className = `ci-pill ${pr.ci}`;
+    pill.textContent = "CI";
+    pill.title = `CI ${pr.ci}`;
+    meta.append(pill);
+  }
   body.append(meta);
 
   const revs = document.createElement("div");
@@ -280,7 +309,7 @@ function renderMinePR(pr) {
     revs.append(wrap);
   }
 
-  li.append(ci, body, revs);
+  li.append(body, revs);
   return li;
 }
 

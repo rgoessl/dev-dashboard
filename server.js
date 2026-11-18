@@ -80,7 +80,7 @@ const MINE_GQL = `query($q: String!) {
   search(query: $q, type: ISSUE, first: 100) {
     nodes {
       ... on PullRequest {
-        id number title url isDraft createdAt updatedAt
+        id number title url isDraft createdAt updatedAt mergeStateStatus reviewDecision
         repository { nameWithOwner }
         author { login }
         commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
@@ -121,6 +121,19 @@ function reviewers(pr) {
   return [...byLogin.values()];
 }
 
+// Requires an actual approval: branches without protection report CLEAN even when nobody has reviewed.
+function isReady(pr, ci, revs) {
+  return (
+    !pr.isDraft &&
+    ci === "passed" &&
+    revs.some((r) => r.status === "approved") &&
+    !revs.some((r) => r.status === "changes") &&
+    pr.reviewDecision !== "REVIEW_REQUIRED" &&
+    pr.reviewDecision !== "CHANGES_REQUESTED" &&
+    ["CLEAN", "HAS_HOOKS", "UNKNOWN"].includes(pr.mergeStateStatus)
+  );
+}
+
 async function fetchMine() {
   const res = await fetch(GRAPHQL, {
     method: "POST",
@@ -130,18 +143,23 @@ async function fetchMine() {
   if (!res.ok) throw new Error(`GitHub GraphQL ${res.status}: ${(await res.text()).slice(0, 200)}`);
   const body = await res.json();
   if (body.errors) throw new Error(`GitHub GraphQL: ${body.errors[0].message}`);
-  return body.data.search.nodes.filter((n) => n && n.id).map((pr) => ({
-    id: pr.id,
-    title: pr.title,
-    url: pr.url,
-    repo: pr.repository.nameWithOwner,
-    number: pr.number,
-    isDraft: pr.isDraft,
-    createdAt: pr.createdAt,
-    updatedAt: pr.updatedAt,
-    ci: CI[pr.commits.nodes[0]?.commit.statusCheckRollup?.state] || null,
-    reviewers: reviewers(pr),
-  }));
+  return body.data.search.nodes.filter((n) => n && n.id).map((pr) => {
+    const revs = reviewers(pr);
+    const ci = CI[pr.commits.nodes[0]?.commit.statusCheckRollup?.state] || null;
+    return {
+      id: pr.id,
+      title: pr.title,
+      url: pr.url,
+      repo: pr.repository.nameWithOwner,
+      number: pr.number,
+      isDraft: pr.isDraft,
+      createdAt: pr.createdAt,
+      updatedAt: pr.updatedAt,
+      ci,
+      reviewers: revs,
+      ready: isReady(pr, ci, revs),
+    };
+  });
 }
 
 function broadcast() {
