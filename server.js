@@ -83,7 +83,10 @@ const MINE_GQL = `query($q: String!) {
         id number title url isDraft createdAt updatedAt mergeStateStatus reviewDecision
         repository { nameWithOwner }
         author { login }
-        commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+        commits(last: 1) { nodes { commit {
+          statusCheckRollup { state }
+          checkSuites(first: 100) { nodes { conclusion } }
+        } } }
         reviewRequests(first: 30) { nodes { requestedReviewer {
           __typename
           ... on User { login avatarUrl }
@@ -145,7 +148,10 @@ async function fetchMine() {
   if (body.errors) throw new Error(`GitHub GraphQL: ${body.errors[0].message}`);
   return body.data.search.nodes.filter((n) => n && n.id).map((pr) => {
     const revs = reviewers(pr);
-    const ci = CI[pr.commits.nodes[0]?.commit.statusCheckRollup?.state] || null;
+    const commit = pr.commits.nodes[0]?.commit;
+    let ci = CI[commit?.statusCheckRollup?.state] || null;
+    // Workflows awaiting approval have no check runs, so the rollup alone reports SUCCESS (or nothing).
+    if (ci !== "failed" && commit?.checkSuites.nodes.some((s) => s.conclusion === "ACTION_REQUIRED")) ci = "approval";
     return {
       id: pr.id,
       title: pr.title,

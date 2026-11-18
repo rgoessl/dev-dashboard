@@ -65,6 +65,7 @@
   .ci-pill::before { content: ""; width: .5rem; height: .5rem; border-radius: 50%; background: var(--gray); }
   .ci-pill.passed::before { background: var(--green); }
   .ci-pill.failed::before { background: var(--red); }
+  .ci-pill.approval::before { background: var(--red); }
   .ci-pill.running::before { background: var(--amber); animation: pulse 1.5s infinite; }
   li.ready { border: 2px solid transparent; padding: calc(.7rem - 1px) calc(.9rem - 1px); background: linear-gradient(var(--card), var(--card)) padding-box, var(--vapor) border-box; background-size: 100% 100%, 200% 100%; animation: vapor 5s linear infinite; box-shadow: 0 0 12px #ff71ce55, 0 0 26px #01cdfe33; }
   li.ready:hover { border-color: transparent; }
@@ -126,6 +127,8 @@ notifyBtn.addEventListener("click", async () => {
 });
 updateNotifyBtn();
 
+const CI_TITLE = { passed: "CI passed", failed: "CI failed", running: "CI running", approval: "CI is waiting for workflow approval" };
+
 function notify(title, body, url, tag) {
   if (!("Notification" in window) || Notification.permission !== "granted") return;
   const n = new Notification(title, { body, tag, renotify: true });
@@ -156,8 +159,8 @@ function notifyMine(mine, enabled) {
         notify("Ready to merge", label, pr.url, `${id}:ready`);
         continue;
       }
-      if (pr.ci !== old.ci && (pr.ci === "passed" || pr.ci === "failed")) {
-        notify(`CI ${pr.ci}`, label, pr.url, `${id}:ci:${pr.ci}`);
+      if (pr.ci !== old.ci && ["passed", "failed", "approval"].includes(pr.ci)) {
+        notify(CI_TITLE[pr.ci], label, pr.url, `${id}:ci:${pr.ci}`);
       }
       const before = new Map(old.reviewers.map((r) => [r.name, r.status]));
       for (const r of pr.reviewers) {
@@ -279,8 +282,8 @@ function renderMinePR(pr, showRepo) {
   if (pr.ci) {
     const pill = document.createElement("span");
     pill.className = `ci-pill ${pr.ci}`;
-    pill.textContent = "CI";
-    pill.title = `CI ${pr.ci}`;
+    pill.textContent = pr.ci === "approval" ? "CI needs approval" : "CI";
+    pill.title = CI_TITLE[pr.ci];
     meta.append(pill);
   }
   body.append(meta);
