@@ -66,6 +66,8 @@
   .ci-pill.passed::before { background: var(--green); }
   .ci-pill.failed::before { background: var(--red); }
   .ci-pill.approval::before { background: var(--red); }
+  .copy-btn { flex-shrink: 0; font: inherit; font-size: .75rem; font-weight: 600; padding: .2rem .6rem; border-radius: 1rem; border: 1px solid var(--border); background: var(--subtle); color: var(--muted); cursor: pointer; }
+  .copy-btn:hover { color: var(--accent); border-color: var(--accent); }
   .ci-pill.running::before { background: var(--amber); animation: pulse 1.5s infinite; }
   li.ready { border: 2px solid transparent; padding: calc(.7rem - 1px) calc(.9rem - 1px); background: linear-gradient(var(--card), var(--card)) padding-box, var(--vapor) border-box; background-size: 100% 100%, 200% 100%; animation: vapor 5s linear infinite; box-shadow: 0 0 12px #ff71ce55, 0 0 26px #01cdfe33; }
   li.ready:hover { border-color: transparent; }
@@ -312,7 +314,21 @@ function renderMinePR(pr, showRepo) {
     revs.append(wrap);
   }
 
-  li.append(body, revs);
+  const copy = document.createElement("button");
+  copy.className = "copy-btn";
+  copy.textContent = "Copy";
+  copy.title = "Copy title and link";
+  copy.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(`${pr.title}\n${pr.url}`);
+      copy.textContent = "Copied";
+    } catch {
+      copy.textContent = "Failed";
+    }
+    setTimeout(() => { copy.textContent = "Copy"; }, 1500);
+  });
+
+  li.append(body, revs, copy);
   return li;
 }
 
