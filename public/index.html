@@ -76,12 +76,18 @@
   .badge.commented { background: var(--accent); }
   .badge.changes { background: var(--red); }
   .badge.approved { background: var(--green); }
+  .actions { display: flex; align-items: center; gap: .5rem; }
+  #notify { font: inherit; font-size: .8rem; color: var(--accent); background: var(--card); border: 1px solid var(--accent); border-radius: 1rem; padding: .2rem .7rem; cursor: pointer; }
+  #notify:hover { background: var(--accent); color: #fff; }
 </style>
 </head>
 <body>
 <header>
   <h1>PR dashboard</h1>
-  <span id="status">connecting…</span>
+  <div class="actions">
+    <button id="notify" hidden>Enable notifications</button>
+    <span id="status">connecting…</span>
+  </div>
 </header>
 <div id="error"></div>
 <section id="mine" class="panel" hidden>
@@ -99,6 +105,56 @@ const groupsEl = document.getElementById("groups");
 const statusEl = document.getElementById("status");
 const seen = new Set();
 let first = true;
+
+const notifyBtn = document.getElementById("notify");
+function updateNotifyBtn() {
+  notifyBtn.hidden = !("Notification" in window) || Notification.permission !== "default";
+}
+notifyBtn.addEventListener("click", async () => {
+  await Notification.requestPermission();
+  updateNotifyBtn();
+});
+updateNotifyBtn();
+
+function notify(title, body, url, tag) {
+  if (!("Notification" in window) || Notification.permission !== "granted") return;
+  const n = new Notification(title, { body, tag, renotify: true });
+  n.onclick = () => {
+    if (url && url.startsWith("https://")) window.open(url, "_blank", "noopener");
+    n.close();
+  };
+}
+
+function notifyNew(prs) {
+  for (const pr of prs) {
+    notify("Review requested", `${pr.title}\n${pr.repo}#${pr.number} by ${pr.author}`, pr.url, String(pr.id));
+  }
+}
+
+const REVIEW_EVENT = { approved: "approved", changes: "requested changes on", commented: "commented on" };
+let prevMine = new Map();
+
+// Always refreshes the snapshot; only notifies once the first real state has been seen.
+function notifyMine(mine, enabled) {
+  const next = new Map(mine.map((pr) => [pr.id, pr]));
+  if (enabled) {
+    for (const [id, old] of prevMine) {
+      const pr = next.get(id);
+      if (!pr) continue;
+      const label = `${pr.title}\n${pr.repo}#${pr.number}`;
+      if (pr.ci !== old.ci && (pr.ci === "passed" || pr.ci === "failed")) {
+        notify(`CI ${pr.ci}`, label, pr.url, `${id}:ci:${pr.ci}`);
+      }
+      const before = new Map(old.reviewers.map((r) => [r.name, r.status]));
+      for (const r of pr.reviewers) {
+        if (r.status !== before.get(r.name) && REVIEW_EVENT[r.status]) {
+          notify(`${r.name} ${REVIEW_EVENT[r.status]} your PR`, label, pr.url, `${id}:review:${r.name}:${r.status}`);
+        }
+      }
+    }
+  }
+  prevMine = next;
+}
 
 const TWO_WEEKS_MS = 14 * 24 * 3600 * 1000;
 const GROUPS = [
@@ -128,6 +184,9 @@ function render(state) {
   document.getElementById("empty").hidden = state.prs.length > 0 || !state.updatedAt;
   document.title = (state.prs.length ? `(${state.prs.length}) ` : "") + "PRs awaiting my review";
 
+  if (!first) notifyNew(state.prs.filter((pr) => !seen.has(pr.id)));
+  notifyMine(state.mine || [], !first);
+
   const byGroup = { active: [], bots: [], old: [], dependabot: [] };
   for (const pr of state.prs) byGroup[groupOf(pr)].push(pr);
 
@@ -142,7 +201,7 @@ function render(state) {
     details.append(summary, list);
     return details;
   }));
-  first = false;
+  if (state.updatedAt && !state.error) first = false;
   renderMine(state.mine || []);
 }
 
