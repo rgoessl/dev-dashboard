@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PRs awaiting my review</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font-family: system-ui, sans-serif; max-width: 900px; margin: 2rem auto; padding: 0 1rem; }
+  header { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; }
+  h1 { font-size: 1.4rem; margin: 0; }
+  #status { font-size: .85rem; opacity: .7; }
+  #status::before { content: ""; display: inline-block; width: .6rem; height: .6rem; border-radius: 50%; background: #d29922; margin-right: .4rem; }
+  #status.live::before { background: #2da44e; }
+  #status.err::before { background: #cf222e; }
+  #error { color: #cf222e; margin: 1rem 0; }
+  ul { list-style: none; padding: 0; }
+  li { display: flex; gap: .75rem; align-items: center; padding: .75rem; border: 1px solid #8884; border-radius: 6px; margin: .5rem 0; }
+  li.new { animation: flash 2s; }
+  @keyframes flash { from { background: #2da44e44; } to { background: transparent; } }
+  img { width: 32px; height: 32px; border-radius: 50%; }
+  a { text-decoration: none; font-weight: 600; }
+  a:hover { text-decoration: underline; }
+  .meta { font-size: .8rem; opacity: .7; }
+  .label { font-size: .7rem; padding: .05rem .4rem; border-radius: 1rem; margin-left: .3rem; background: #8884; }
+  .diffstat { margin-left: auto; flex-shrink: 0; display: flex; align-items: center; gap: .4rem; font-size: .8rem; font-variant-numeric: tabular-nums; }
+  .diffstat .add { color: #1a7f37; }
+  .diffstat .del { color: #cf222e; }
+  .diffstat .bar { display: inline-flex; gap: 1px; }
+  .diffstat .bar i { width: 8px; height: 8px; background: #8884; }
+  .diffstat .bar i.add { background: #2da44e; }
+  .diffstat .bar i.del { background: #cf222e; }
+  #empty { text-align: center; opacity: .7; margin: 3rem 0; }
+  details { margin: 1rem 0; }
+  summary { cursor: pointer; font-weight: 600; font-size: 1.05rem; }
+</style>
+</head>
+<body>
+<header>
+  <h1>PRs awaiting my review <span id="count"></span></h1>
+  <span id="status">connecting…</span>
+</header>
+<div id="error"></div>
+<div id="groups"></div>
+<div id="empty" hidden>Nothing waiting for you.</div>
+
+<script>
+const groupsEl = document.getElementById("groups");
+const statusEl = document.getElementById("status");
+const seen = new Set();
+let first = true;
+
+const TWO_WEEKS_MS = 14 * 24 * 3600 * 1000;
+const GROUPS = [
+  { key: "active", title: "Active", open: true },
+  { key: "bots", title: "Bots", open: true },
+  { key: "old", title: "Old (opened more than 2 weeks ago)", open: false },
+  { key: "dependabot", title: "Dependabot", open: false },
+];
+const openState = Object.fromEntries(GROUPS.map((g) => [g.key, g.open]));
+
+function groupOf(pr) {
+  if (/^dependabot/i.test(pr.author || "")) return "dependabot";
+  if (/\[bot\]$/i.test(pr.author || "")) return "bots";
+  if (Date.now() - new Date(pr.createdAt) > TWO_WEEKS_MS) return "old";
+  return "active";
+}
+
+function ago(iso) {
+  const s = (Date.now() - new Date(iso)) / 1000;
+  for (const [n, u] of [[86400, "d"], [3600, "h"], [60, "m"]]) if (s >= n) return Math.floor(s / n) + u + " ago";
+  return "just now";
+}
+
+function render(state) {
+  document.getElementById("error").textContent = state.error || "";
+  document.getElementById("count").textContent = state.prs.length ? `(${state.prs.length})` : "";
+  document.getElementById("empty").hidden = state.prs.length > 0 || !state.updatedAt;
+  document.title = (state.prs.length ? `(${state.prs.length}) ` : "") + "PRs awaiting my review";
+
+  const byGroup = { active: [], bots: [], old: [], dependabot: [] };
+  for (const pr of state.prs) byGroup[groupOf(pr)].push(pr);
+
+  groupsEl.replaceChildren(...GROUPS.filter((g) => byGroup[g.key].length).map((g) => {
+    const details = document.createElement("details");
+    details.open = openState[g.key];
+    details.addEventListener("toggle", () => { openState[g.key] = details.open; });
+    const summary = document.createElement("summary");
+    summary.textContent = `${g.title} (${byGroup[g.key].length})`;
+    const list = document.createElement("ul");
+    list.append(...byGroup[g.key].map(renderPR));
+    details.append(summary, list);
+    return details;
+  }));
+  first = false;
+}
+
+function diffstat(pr) {
+  if (pr.additions == null) return null;
+  const { additions: a, deletions: d } = pr;
+  const total = a + d;
+  let green = total ? Math.round((5 * a) / total) : 0;
+  let red = total ? Math.round((5 * d) / total) : 0;
+  if (a && !green) green = 1;
+  if (d && !red) red = 1;
+  while (green + red > 5) (green > red ? green-- : red--);
+
+  const wrap = document.createElement("div");
+  wrap.className = "diffstat";
+  wrap.title = `${a} additions, ${d} deletions`;
+  const plus = document.createElement("span");
+  plus.className = "add";
+  plus.textContent = `+${a}`;
+  const minus = document.createElement("span");
+  minus.className = "del";
+  minus.textContent = `−${d}`;
+  const bar = document.createElement("span");
+  bar.className = "bar";
+  for (let i = 0; i < 5; i++) {
+    const sq = document.createElement("i");
+    if (i < green) sq.className = "add";
+    else if (i < green + red) sq.className = "del";
+    bar.append(sq);
+  }
+  wrap.append(plus, minus, bar);
+  return wrap;
+}
+
+function renderPR(pr) {
+  const li = document.createElement("li");
+  if (!first && !seen.has(pr.id)) li.className = "new";
+  seen.add(pr.id);
+
+  const img = document.createElement("img");
+  img.alt = "";
+  if (pr.avatar && pr.avatar.startsWith("https://")) img.src = pr.avatar;
+
+  const body = document.createElement("div");
+  const a = document.createElement("a");
+  a.textContent = pr.title;
+  if (pr.url.startsWith("https://")) a.href = pr.url;
+  a.target = "_blank";
+  a.rel = "noopener noreferrer";
+  body.append(a);
+  for (const l of pr.labels) {
+    const s = document.createElement("span");
+    s.className = "label";
+    s.textContent = l.name;
+    body.append(s);
+  }
+  const meta = document.createElement("div");
+  meta.className = "meta";
+  meta.textContent = `${pr.repo}#${pr.number} · by ${pr.author} · opened ${ago(pr.createdAt)} · updated ${ago(pr.updatedAt)} · ${pr.comments} comments`;
+  body.append(meta);
+
+  li.append(img, body);
+  const stat = diffstat(pr);
+  if (stat) li.append(stat);
+  return li;
+}
+
+const es = new EventSource("/events");
+es.onopen = () => { statusEl.textContent = "live"; statusEl.className = "live"; };
+es.onerror = () => { statusEl.textContent = "reconnecting…"; statusEl.className = "err"; };
+es.onmessage = (e) => render(JSON.parse(e.data));
+</script>
+</body>
+</html>
