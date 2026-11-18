@@ -16,13 +16,15 @@ const API = (process.env.GITHUB_API_URL || "https://api.github.com").replace(/\/
 const PORT = Number(process.env.PORT) || 3000;
 const POLL_MS = Math.max(Number(process.env.POLL_SECONDS) || 30, 10) * 1000;
 const QUERY = process.env.PR_QUERY || "is:pr is:open review-requested:@me archived:false draft:false";
+const MY_QUERY = process.env.MY_PR_QUERY || "is:pr is:open author:@me archived:false";
+const GRAPHQL = process.env.GITHUB_GRAPHQL_URL || (/\/v3$/.test(API) ? API.replace(/\/v3$/, "/graphql") : `${API}/graphql`);
 
 if (!TOKEN) {
   console.error("Set GITHUB_TOKEN or run 'gh auth login' (needs 'repo' scope for private repos).");
   process.exit(1);
 }
 
-let state = { prs: [], error: null, updatedAt: null };
+let state = { prs: [], mine: [], error: null, updatedAt: null };
 let lastPayload = "";
 const clients = new Set();
 
@@ -74,6 +76,74 @@ async function fetchPRs() {
   }));
 }
 
+const MINE_GQL = `query($q: String!) {
+  search(query: $q, type: ISSUE, first: 100) {
+    nodes {
+      ... on PullRequest {
+        id number title url isDraft createdAt updatedAt
+        repository { nameWithOwner }
+        author { login }
+        commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+        reviewRequests(first: 30) { nodes { requestedReviewer {
+          __typename
+          ... on User { login avatarUrl }
+          ... on Team { name }
+          ... on Mannequin { login avatarUrl }
+        } } }
+        reviews(last: 100) { nodes { state submittedAt author { login avatarUrl } } }
+      }
+    }
+  }
+}`;
+
+const CI = { SUCCESS: "passed", FAILURE: "failed", ERROR: "failed", PENDING: "running", EXPECTED: "running" };
+
+function reviewers(pr) {
+  const byLogin = new Map();
+  const sorted = [...pr.reviews.nodes].filter((r) => r.author).sort((a, b) => (a.submittedAt || "").localeCompare(b.submittedAt || ""));
+  for (const r of sorted) {
+    const login = r.author.login;
+    if (login === pr.author?.login) continue; // authors replying to threads create COMMENTED reviews
+    const prev = byLogin.get(login);
+    let status = prev?.status;
+    if (r.state === "APPROVED") status = "approved";
+    else if (r.state === "CHANGES_REQUESTED") status = "changes";
+    else if (r.state === "DISMISSED") status = "waiting";
+    else if (r.state === "COMMENTED" && status !== "approved" && status !== "changes") status = "commented";
+    if (status) byLogin.set(login, { name: login, avatar: r.author.avatarUrl, status });
+  }
+  // A pending request means the reviewer was (re-)asked, so they are waiting regardless of past reviews.
+  for (const { requestedReviewer: rr } of pr.reviewRequests.nodes) {
+    if (!rr) continue;
+    const name = rr.login || rr.name;
+    byLogin.set(name, { name, avatar: rr.avatarUrl || null, status: "waiting", team: rr.__typename === "Team" });
+  }
+  return [...byLogin.values()];
+}
+
+async function fetchMine() {
+  const res = await fetch(GRAPHQL, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json", "User-Agent": "pr-review-dashboard" },
+    body: JSON.stringify({ query: MINE_GQL, variables: { q: MY_QUERY } }),
+  });
+  if (!res.ok) throw new Error(`GitHub GraphQL ${res.status}: ${(await res.text()).slice(0, 200)}`);
+  const body = await res.json();
+  if (body.errors) throw new Error(`GitHub GraphQL: ${body.errors[0].message}`);
+  return body.data.search.nodes.filter((n) => n && n.id).map((pr) => ({
+    id: pr.id,
+    title: pr.title,
+    url: pr.url,
+    repo: pr.repository.nameWithOwner,
+    number: pr.number,
+    isDraft: pr.isDraft,
+    createdAt: pr.createdAt,
+    updatedAt: pr.updatedAt,
+    ci: CI[pr.commits.nodes[0]?.commit.statusCheckRollup?.state] || null,
+    reviewers: reviewers(pr),
+  }));
+}
+
 function broadcast() {
   const payload = JSON.stringify(state);
   if (payload === lastPayload) return;
@@ -82,11 +152,14 @@ function broadcast() {
 }
 
 async function poll() {
-  try {
-    state = { prs: await fetchPRs(), error: null, updatedAt: new Date().toISOString() };
-  } catch (e) {
-    state = { ...state, error: e.message };
-  }
+  const [prs, mine] = await Promise.allSettled([fetchPRs(), fetchMine()]);
+  const errors = [prs, mine].filter((r) => r.status === "rejected").map((r) => r.reason.message);
+  state = {
+    prs: prs.status === "fulfilled" ? prs.value : state.prs,
+    mine: mine.status === "fulfilled" ? mine.value : state.mine,
+    error: errors.join(" | ") || null,
+    updatedAt: new Date().toISOString(),
+  };
   // updatedAt changes every poll; compare on content only
   const { updatedAt, ...rest } = state;
   const key = JSON.stringify(rest);

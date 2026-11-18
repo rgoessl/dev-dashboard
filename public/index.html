@@ -19,7 +19,7 @@
   li.new { animation: flash 2s; }
   @keyframes flash { from { background: #2da44e44; } to { background: transparent; } }
   img { width: 32px; height: 32px; border-radius: 50%; }
-  a { text-decoration: none; font-weight: 600; }
+  a, a:visited, a:active { color: LinkText; text-decoration: none; font-weight: 600; }
   a:hover { text-decoration: underline; }
   .meta { font-size: .8rem; opacity: .7; }
   .label { font-size: .7rem; padding: .05rem .4rem; border-radius: 1rem; margin-left: .3rem; background: #8884; }
@@ -33,14 +33,39 @@
   #empty { text-align: center; opacity: .7; margin: 3rem 0; }
   details { margin: 1rem 0; }
   summary { cursor: pointer; font-weight: 600; font-size: 1.05rem; }
+  h2 { font-size: 1.15rem; margin: 2rem 0 .5rem; }
+  h3 { font-size: .95rem; margin: 1rem 0 0; opacity: .8; }
+  #mine li { align-items: center; }
+  #mine .body { flex: 1; min-width: 0; }
+  .ci { flex-shrink: 0; width: 1.4rem; height: 1.4rem; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; color: #fff; font-size: .8rem; font-weight: 700; }
+  .ci.passed { background: #2da44e; }
+  .ci.failed { background: #cf222e; }
+  .ci.running { background: #d29922; animation: pulse 1.5s infinite; }
+  .ci.none { background: #8884; }
+  @keyframes pulse { 50% { opacity: .4; } }
+  .reviewers { display: flex; gap: .4rem; flex-shrink: 0; }
+  .reviewer { position: relative; width: 26px; height: 26px; }
+  .reviewer img, .reviewer .team { width: 26px; height: 26px; border-radius: 50%; }
+  .reviewer .team { display: inline-flex; align-items: center; justify-content: center; background: #8884; font-size: .75rem; font-weight: 600; }
+  .reviewer.waiting img, .reviewer.waiting .team { opacity: .55; }
+  .reviewer .badge { position: absolute; right: -4px; bottom: -4px; width: 13px; height: 13px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 9px; font-weight: 700; color: #fff; border: 1px solid Canvas; box-sizing: content-box; }
+  .badge.waiting { background: #8c959f; }
+  .badge.commented { background: #0969da; }
+  .badge.changes { background: #cf222e; }
+  .badge.approved { background: #2da44e; }
 </style>
 </head>
 <body>
 <header>
-  <h1>PRs awaiting my review <span id="count"></span></h1>
+  <h1>PR dashboard</h1>
   <span id="status">connecting…</span>
 </header>
 <div id="error"></div>
+<section id="mine" hidden>
+  <h2>My open PRs <span id="mine-count"></span></h2>
+  <div id="mine-groups"></div>
+</section>
+<h2>PRs awaiting my review <span id="count"></span></h2>
 <div id="groups"></div>
 <div id="empty" hidden>Nothing waiting for you.</div>
 
@@ -93,6 +118,86 @@ function render(state) {
     return details;
   }));
   first = false;
+  renderMine(state.mine || []);
+}
+
+const CI_ICON = { passed: "\u2713", failed: "\u2715", running: "\u2022", none: "" };
+const REVIEW_BADGE = { waiting: "\u2026", commented: "\u2022", changes: "!", approved: "\u2713" };
+const REVIEW_TITLE = { waiting: "waiting for review", commented: "commented", changes: "changes requested", approved: "approved" };
+
+function renderMine(mine) {
+  document.getElementById("mine").hidden = !mine.length;
+  document.getElementById("mine-count").textContent = mine.length ? `(${mine.length})` : "";
+
+  const byRepo = new Map();
+  for (const pr of mine) {
+    if (!byRepo.has(pr.repo)) byRepo.set(pr.repo, []);
+    byRepo.get(pr.repo).push(pr);
+  }
+  const repos = [...byRepo.keys()].sort((a, b) => a.localeCompare(b));
+  document.getElementById("mine-groups").replaceChildren(...repos.flatMap((repo) => {
+    const h = document.createElement("h3");
+    h.textContent = `${repo} (${byRepo.get(repo).length})`;
+    const list = document.createElement("ul");
+    list.append(...byRepo.get(repo).map(renderMinePR));
+    return [h, list];
+  }));
+}
+
+function renderMinePR(pr) {
+  const li = document.createElement("li");
+
+  const ci = document.createElement("span");
+  const ciState = pr.ci || "none";
+  ci.className = `ci ${ciState}`;
+  ci.textContent = CI_ICON[ciState];
+  ci.title = pr.ci ? `CI ${pr.ci}` : "no CI";
+
+  const body = document.createElement("div");
+  body.className = "body";
+  const a = document.createElement("a");
+  a.textContent = pr.title;
+  if (pr.url.startsWith("https://")) a.href = pr.url;
+  a.target = "_blank";
+  a.rel = "noopener noreferrer";
+  body.append(a);
+  if (pr.isDraft) {
+    const d = document.createElement("span");
+    d.className = "label";
+    d.textContent = "draft";
+    body.append(d);
+  }
+  const meta = document.createElement("div");
+  meta.className = "meta";
+  meta.textContent = `#${pr.number} · opened ${ago(pr.createdAt)} · updated ${ago(pr.updatedAt)}`;
+  body.append(meta);
+
+  const revs = document.createElement("div");
+  revs.className = "reviewers";
+  for (const r of pr.reviewers) {
+    const wrap = document.createElement("span");
+    wrap.className = `reviewer ${r.status}`;
+    wrap.title = `${r.name}: ${REVIEW_TITLE[r.status]}`;
+    if (r.avatar && r.avatar.startsWith("https://")) {
+      const img = document.createElement("img");
+      img.alt = r.name;
+      img.src = r.avatar;
+      wrap.append(img);
+    } else {
+      const t = document.createElement("span");
+      t.className = "team";
+      t.textContent = r.name.slice(0, 1).toUpperCase();
+      wrap.append(t);
+    }
+    const badge = document.createElement("span");
+    badge.className = `badge ${r.status}`;
+    badge.textContent = REVIEW_BADGE[r.status];
+    wrap.append(badge);
+    revs.append(wrap);
+  }
+
+  li.append(ci, body, revs);
+  return li;
 }
 
 function diffstat(pr) {
