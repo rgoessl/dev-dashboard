@@ -5,54 +5,77 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PRs awaiting my review</title>
 <style>
-  :root { color-scheme: light dark; }
-  body { font-family: system-ui, sans-serif; max-width: 900px; margin: 2rem auto; padding: 0 1rem; }
-  header { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; }
-  h1 { font-size: 1.4rem; margin: 0; }
-  #status { font-size: .85rem; opacity: .7; }
-  #status::before { content: ""; display: inline-block; width: .6rem; height: .6rem; border-radius: 50%; background: #d29922; margin-right: .4rem; }
-  #status.live::before { background: #2da44e; }
-  #status.err::before { background: #cf222e; }
-  #error { color: #cf222e; margin: 1rem 0; }
-  ul { list-style: none; padding: 0; }
-  li { display: flex; gap: .75rem; align-items: center; padding: .75rem; border: 1px solid #8884; border-radius: 6px; margin: .5rem 0; }
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#e9edf2, #010409);
+    --panel: light-dark(#f6f8fa, #0d1117);
+    --card: light-dark(#ffffff, #161b22);
+    --border: light-dark(#d0d7de, #30363d);
+    --text: light-dark(#1f2328, #e6edf3);
+    --muted: light-dark(#656d76, #8b949e);
+    --subtle: light-dark(#eaeef2, #21262d);
+    --accent: light-dark(#0969da, #58a6ff);
+    --green: light-dark(#1a7f37, #3fb950);
+    --red: light-dark(#cf222e, #f85149);
+    --amber: light-dark(#bf8700, #d29922);
+    --gray: light-dark(#8c959f, #6e7681);
+    --purple: light-dark(#8250df, #a371f7);
+  }
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); max-width: 920px; margin: 0 auto; padding: 2rem 1rem 4rem; line-height: 1.4; }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding-bottom: 1rem; border-bottom: 1px solid var(--border); }
+  h1 { font-size: 1.5rem; margin: 0; }
+  #status { font-size: .8rem; color: var(--muted); padding: .2rem .6rem; border: 1px solid var(--border); border-radius: 1rem; background: var(--card); }
+  #status::before { content: ""; display: inline-block; width: .5rem; height: .5rem; border-radius: 50%; background: var(--amber); margin-right: .4rem; }
+  #status.live::before { background: var(--green); }
+  #status.err::before { background: var(--red); }
+  #error { color: var(--red); margin: 1rem 0; }
+  h2 { font-size: 1.1rem; margin: 2rem 0 .5rem; }
+  h3 span { color: var(--muted); font-weight: 400; }
+  .panel { --section: var(--accent); background: var(--panel); border: 1px solid var(--border); border-top: 4px solid var(--section); border-radius: 10px; padding: 0 1rem 1rem; margin: 1.75rem 0; box-shadow: 0 1px 3px #0001; }
+  #review { --section: var(--purple); }
+  .panel > h2 { display: flex; align-items: center; gap: .6rem; font-size: 1.15rem; margin: 0 -1rem 1rem; padding: .8rem 1rem; border-bottom: 1px solid var(--border); }
+  .panel > h2 span { font-size: .8rem; font-weight: 600; padding: .05rem .55rem; border-radius: 1rem; color: #fff; background: var(--section); }
+  .panel > h2 span:empty { display: none; }
+  h3 { font-size: .85rem; margin: 1.25rem 0 0; color: var(--muted); font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-weight: 500; }
+  ul { list-style: none; padding: 0; margin: .4rem 0; }
+  li { display: flex; gap: .75rem; align-items: center; padding: .7rem .9rem; background: var(--card); border: 1px solid var(--border); border-radius: 8px; margin: .4rem 0; transition: border-color .15s; }
+  li:hover { border-color: var(--accent); }
   li.new { animation: flash 2s; }
-  @keyframes flash { from { background: #2da44e44; } to { background: transparent; } }
-  img { width: 32px; height: 32px; border-radius: 50%; }
-  a, a:visited, a:active { color: LinkText; text-decoration: none; font-weight: 600; }
+  @keyframes flash { from { background: color-mix(in srgb, var(--green) 25%, var(--card)); } to { background: var(--card); } }
+  img { width: 32px; height: 32px; border-radius: 50%; border: 1px solid var(--border); }
+  a, a:visited, a:active { color: var(--accent); text-decoration: none; font-weight: 600; }
   a:hover { text-decoration: underline; }
-  .meta { font-size: .8rem; opacity: .7; }
-  .label { font-size: .7rem; padding: .05rem .4rem; border-radius: 1rem; margin-left: .3rem; background: #8884; }
+  .meta { font-size: .8rem; color: var(--muted); margin-top: .1rem; }
+  .label { font-size: .7rem; padding: .05rem .5rem; border-radius: 1rem; margin-left: .4rem; background: var(--subtle); color: var(--muted); border: 1px solid var(--border); font-weight: 500; }
   .diffstat { margin-left: auto; flex-shrink: 0; display: flex; align-items: center; gap: .4rem; font-size: .8rem; font-variant-numeric: tabular-nums; }
-  .diffstat .add { color: #1a7f37; }
-  .diffstat .del { color: #cf222e; }
+  .diffstat .add { color: var(--green); }
+  .diffstat .del { color: var(--red); }
   .diffstat .bar { display: inline-flex; gap: 1px; }
-  .diffstat .bar i { width: 8px; height: 8px; background: #8884; }
-  .diffstat .bar i.add { background: #2da44e; }
-  .diffstat .bar i.del { background: #cf222e; }
-  #empty { text-align: center; opacity: .7; margin: 3rem 0; }
+  .diffstat .bar i { width: 8px; height: 8px; border-radius: 1px; background: var(--border); }
+  .diffstat .bar i.add { background: var(--green); }
+  .diffstat .bar i.del { background: var(--red); }
+  #empty { text-align: center; color: var(--muted); margin: 3rem 0; }
   details { margin: 1rem 0; }
-  summary { cursor: pointer; font-weight: 600; font-size: 1.05rem; }
-  h2 { font-size: 1.15rem; margin: 2rem 0 .5rem; }
-  h3 { font-size: .95rem; margin: 1rem 0 0; opacity: .8; }
-  #mine li { align-items: center; }
+  summary { cursor: pointer; font-weight: 600; font-size: .95rem; padding: .3rem 0; color: var(--text); }
+  summary:hover { color: var(--accent); }
   #mine .body { flex: 1; min-width: 0; }
   .ci { flex-shrink: 0; width: 1.4rem; height: 1.4rem; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; color: #fff; font-size: .8rem; font-weight: 700; }
-  .ci.passed { background: #2da44e; }
-  .ci.failed { background: #cf222e; }
-  .ci.running { background: #d29922; animation: pulse 1.5s infinite; }
-  .ci.none { background: #8884; }
+  .ci.passed { background: var(--green); }
+  .ci.failed { background: var(--red); }
+  .ci.running { background: var(--amber); animation: pulse 1.5s infinite; }
+  .ci.none { background: var(--gray); opacity: .5; }
   @keyframes pulse { 50% { opacity: .4; } }
-  .reviewers { display: flex; gap: .4rem; flex-shrink: 0; }
+  .reviewers { display: flex; gap: .5rem; flex-shrink: 0; }
   .reviewer { position: relative; width: 26px; height: 26px; }
   .reviewer img, .reviewer .team { width: 26px; height: 26px; border-radius: 50%; }
-  .reviewer .team { display: inline-flex; align-items: center; justify-content: center; background: #8884; font-size: .75rem; font-weight: 600; }
+  .reviewer .team { display: inline-flex; align-items: center; justify-content: center; background: var(--subtle); border: 1px solid var(--border); color: var(--muted); font-size: .75rem; font-weight: 600; }
   .reviewer.waiting img, .reviewer.waiting .team { opacity: .55; }
-  .reviewer .badge { position: absolute; right: -4px; bottom: -4px; width: 13px; height: 13px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 9px; font-weight: 700; color: #fff; border: 1px solid Canvas; box-sizing: content-box; }
-  .badge.waiting { background: #8c959f; }
-  .badge.commented { background: #0969da; }
-  .badge.changes { background: #cf222e; }
-  .badge.approved { background: #2da44e; }
+  .reviewer .badge { position: absolute; right: -4px; bottom: -4px; width: 13px; height: 13px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 9px; font-weight: 700; color: #fff; border: 2px solid var(--card); box-sizing: content-box; }
+  .badge.waiting { background: var(--gray); }
+  .badge.commented { background: var(--accent); }
+  .badge.changes { background: var(--red); }
+  .badge.approved { background: var(--green); }
 </style>
 </head>
 <body>
@@ -61,13 +84,15 @@
   <span id="status">connecting…</span>
 </header>
 <div id="error"></div>
-<section id="mine" hidden>
+<section id="mine" class="panel" hidden>
   <h2>My open PRs <span id="mine-count"></span></h2>
   <div id="mine-groups"></div>
 </section>
-<h2>PRs awaiting my review <span id="count"></span></h2>
-<div id="groups"></div>
-<div id="empty" hidden>Nothing waiting for you.</div>
+<section id="review" class="panel">
+  <h2>PRs awaiting my review <span id="count"></span></h2>
+  <div id="groups"></div>
+  <div id="empty" hidden>Nothing waiting for you.</div>
+</section>
 
 <script>
 const groupsEl = document.getElementById("groups");
@@ -99,7 +124,7 @@ function ago(iso) {
 
 function render(state) {
   document.getElementById("error").textContent = state.error || "";
-  document.getElementById("count").textContent = state.prs.length ? `(${state.prs.length})` : "";
+  document.getElementById("count").textContent = state.prs.length || "";
   document.getElementById("empty").hidden = state.prs.length > 0 || !state.updatedAt;
   document.title = (state.prs.length ? `(${state.prs.length}) ` : "") + "PRs awaiting my review";
 
@@ -127,7 +152,7 @@ const REVIEW_TITLE = { waiting: "waiting for review", commented: "commented", ch
 
 function renderMine(mine) {
   document.getElementById("mine").hidden = !mine.length;
-  document.getElementById("mine-count").textContent = mine.length ? `(${mine.length})` : "";
+  document.getElementById("mine-count").textContent = mine.length || "";
 
   const byRepo = new Map();
   for (const pr of mine) {
