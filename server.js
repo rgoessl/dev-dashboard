@@ -24,7 +24,7 @@ if (!TOKEN) {
   process.exit(1);
 }
 
-let state = { prs: [], mine: [], error: null, updatedAt: null };
+let state = { prs: [], mine: [], merged: [], error: null, updatedAt: null };
 let lastPayload = "";
 const clients = new Set();
 
@@ -137,16 +137,44 @@ function isReady(pr, ci, revs) {
   );
 }
 
-async function fetchMine() {
+async function gql(query, variables) {
   const res = await fetch(GRAPHQL, {
     method: "POST",
     headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json", "User-Agent": "pr-review-dashboard" },
-    body: JSON.stringify({ query: MINE_GQL, variables: { q: MY_QUERY } }),
+    body: JSON.stringify({ query, variables }),
   });
   if (!res.ok) throw new Error(`GitHub GraphQL ${res.status}: ${(await res.text()).slice(0, 200)}`);
   const body = await res.json();
   if (body.errors) throw new Error(`GitHub GraphQL: ${body.errors[0].message}`);
-  return body.data.search.nodes.filter((n) => n && n.id).map((pr) => {
+  return body.data;
+}
+
+const MERGED_DAYS = 30;
+const MERGED_LIMIT = 30;
+const MERGED_GQL = `query($q: String!) {
+  search(query: $q, type: ISSUE, first: 100) {
+    nodes { ... on PullRequest { id number title url mergedAt repository { nameWithOwner } } }
+  }
+}`;
+
+// Merges are rare, so reuse the result between polls.
+let mergedCache = { at: 0, value: [] };
+async function fetchMerged() {
+  if (Date.now() - mergedCache.at < 60_000) return mergedCache.value;
+  const since = new Date(Date.now() - MERGED_DAYS * 86400000).toISOString().slice(0, 10);
+  const data = await gql(MERGED_GQL, { q: `is:pr is:merged author:@me archived:false merged:>=${since} sort:updated-desc` });
+  const value = data.search.nodes
+    .filter((n) => n && n.id)
+    .sort((a, b) => b.mergedAt.localeCompare(a.mergedAt))
+    .slice(0, MERGED_LIMIT)
+    .map((pr) => ({ id: pr.id, title: pr.title, url: pr.url, repo: pr.repository.nameWithOwner, number: pr.number, mergedAt: pr.mergedAt }));
+  mergedCache = { at: Date.now(), value };
+  return value;
+}
+
+async function fetchMine() {
+  const data = await gql(MINE_GQL, { q: MY_QUERY });
+  return data.search.nodes.filter((n) => n && n.id).map((pr) => {
     const revs = reviewers(pr);
     const commit = pr.commits.nodes[0]?.commit;
     let ci = CI[commit?.statusCheckRollup?.state] || null;
@@ -176,11 +204,12 @@ function broadcast() {
 }
 
 async function poll() {
-  const [prs, mine] = await Promise.allSettled([fetchPRs(), fetchMine()]);
-  const errors = [prs, mine].filter((r) => r.status === "rejected").map((r) => r.reason.message);
+  const [prs, mine, merged] = await Promise.allSettled([fetchPRs(), fetchMine(), fetchMerged()]);
+  const errors = [prs, mine, merged].filter((r) => r.status === "rejected").map((r) => r.reason.message);
   state = {
     prs: prs.status === "fulfilled" ? prs.value : state.prs,
     mine: mine.status === "fulfilled" ? mine.value : state.mine,
+    merged: merged.status === "fulfilled" ? merged.value : state.merged,
     error: errors.join(" | ") || null,
     updatedAt: new Date().toISOString(),
   };

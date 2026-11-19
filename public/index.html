@@ -38,6 +38,17 @@
   .panel > h2 { display: flex; align-items: center; gap: .6rem; font-size: 1.15rem; margin: 0 -1rem 1rem; padding: .8rem 1rem; border-bottom: 1px solid var(--border); }
   .panel > h2 span { font-size: .8rem; font-weight: 600; padding: .05rem .55rem; border-radius: 1rem; color: #fff; background: var(--section); }
   .panel > h2 span:empty { display: none; }
+  #merged { --section: var(--green); }
+  details.panel > summary { list-style: none; display: flex; align-items: center; gap: .6rem; margin: 0 -1rem; padding: .8rem 1rem; font-size: 1.15rem; font-weight: 700; }
+  details.panel > summary::-webkit-details-marker { display: none; }
+  details.panel > summary::before { content: "\25B8"; color: var(--muted); transition: transform .15s; }
+  details.panel[open] > summary::before { transform: rotate(90deg); }
+  details.panel[open] > summary { border-bottom: 1px solid var(--border); margin-bottom: 1rem; }
+  details.panel > summary span { font-size: .8rem; font-weight: 600; padding: .05rem .55rem; border-radius: 1rem; color: #fff; background: var(--section); }
+  details.panel > summary span:empty { display: none; }
+  details.repo-group { margin: .6rem 0; }
+  details.repo-group > summary { font: 500 .85rem ui-monospace, "Cascadia Mono", Consolas, monospace; color: var(--muted); padding: .2rem 0; }
+  details.repo-group > summary:hover { color: var(--accent); }
   h3 { font-size: .85rem; margin: 1.25rem 0 0; color: var(--muted); font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-weight: 500; }
   ul { list-style: none; padding: 0; margin: .4rem 0; }
   li { display: flex; gap: .75rem; align-items: center; padding: .7rem .9rem; background: var(--card); border: 1px solid var(--border); border-radius: 8px; margin: .4rem 0; transition: border-color .15s; }
@@ -112,6 +123,10 @@
   <div id="groups"></div>
   <div id="empty" hidden>Nothing waiting for you.</div>
 </section>
+<details id="merged" class="panel" hidden>
+  <summary>Recently merged <span id="merged-count"></span></summary>
+  <div id="merged-groups"></div>
+</details>
 
 <script>
 const groupsEl = document.getElementById("groups");
@@ -222,10 +237,52 @@ function render(state) {
   }));
   if (state.updatedAt && !state.error) first = false;
   renderMine(state.mine || []);
+  renderMerged(state.merged || []);
 }
 
 const REVIEW_BADGE = { waiting: "\u2026", commented: "\u2022", changes: "!", approved: "\u2713" };
 const REVIEW_TITLE = { waiting: "waiting for review", commented: "commented", changes: "changes requested", approved: "approved" };
+
+const mergedOpen = new Set();
+
+function renderMerged(merged) {
+  document.getElementById("merged").hidden = !merged.length;
+  document.getElementById("merged-count").textContent = merged.length || "";
+
+  const byRepo = new Map();
+  for (const pr of merged) {
+    if (!byRepo.has(pr.repo)) byRepo.set(pr.repo, []);
+    byRepo.get(pr.repo).push(pr);
+  }
+  const repos = [...byRepo.keys()].sort((a, b) => byRepo.get(b).length - byRepo.get(a).length || a.localeCompare(b));
+  document.getElementById("merged-groups").replaceChildren(...repos.map((repo) => {
+    const details = document.createElement("details");
+    details.className = "repo-group";
+    details.open = mergedOpen.has(repo);
+    details.addEventListener("toggle", () => { details.open ? mergedOpen.add(repo) : mergedOpen.delete(repo); });
+    const summary = document.createElement("summary");
+    summary.textContent = `${repo} (${byRepo.get(repo).length})`;
+    const list = document.createElement("ul");
+    list.append(...byRepo.get(repo).map((pr) => {
+      const li = document.createElement("li");
+      const body = document.createElement("div");
+      body.className = "body";
+      const a = document.createElement("a");
+      a.textContent = pr.title;
+      if (pr.url.startsWith("https://")) a.href = pr.url;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      const meta = document.createElement("div");
+      meta.className = "meta";
+      meta.textContent = `#${pr.number} \u00b7 merged ${ago(pr.mergedAt)}`;
+      body.append(a, meta);
+      li.append(body);
+      return li;
+    }));
+    details.append(summary, list);
+    return details;
+  }));
+}
 
 function renderMine(mine) {
   document.getElementById("mine").hidden = !mine.length;
