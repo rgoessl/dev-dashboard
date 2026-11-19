@@ -3,7 +3,8 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
-    "start": "node server.js --open"
+    "start": "node server.js",
+    "launch": "node server.js --open"
   },
   "engines": {
     "node": ">=18"

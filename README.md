@@ -43,5 +43,21 @@ Set these in `.env` or as environment variables. All are optional.
 | `POLL_SECONDS` | `30` | Refresh interval (minimum 10) |
 | `PR_QUERY` | `is:pr is:open review-requested:@me archived:false draft:false` | Search for PRs awaiting your review |
 | `MY_PR_QUERY` | `is:pr is:open author:@me archived:false` | Search for your own PRs |
+| `TRANSLATION_BOT` | `translation-import-export[bot]` | PR author that gets the auto-review button |
+| `TRANSLATION_REVIEW_MODEL` | `auto` | Copilot model for translation reviews (empty uses the CLI's own default) |
+| `TRANSLATION_REVIEW_EFFORT` | empty | Reasoning effort for translation reviews: `minimal`, `low`, `medium`, `high`. Ignored when the model is `auto`; set a specific model to use it |
 
 To start the server without opening the browser, run `node server.js`.
+
+## Translation PR auto-review
+
+PRs authored by `TRANSLATION_BOT` get an **Auto-review** button. It runs the [GitHub Copilot CLI](https://docs.github.com/copilot/how-tos/copilot-cli) against the PR diff using the prompt in [prompts/translation-review.md](prompts/translation-review.md) (edit it any time; it is read on each run). The result appears on the card as an editable draft. **Publish as comment** posts it to the PR as a review comment (the caret beside it has **Publish as approval** and **Publish as changes requested**, which publish immediately); nothing is posted until you click it.
+
+Setup:
+
+1. `npm install -g @github/copilot`, then run `copilot login` (needs a Copilot subscription).
+2. Publishing needs a token that can write to pull requests: a `gh` login with `repo` scope, or a fine-grained token with Pull requests (read and write). Classic and `gh` tokens are checked at startup: without the `repo` scope the page shows a "GitHub token is read-only" badge and hides the publish buttons. Fine-grained tokens don't expose their permissions, so they can't be checked; a publish attempt fails with GitHub's error instead.
+
+On startup the server sends Copilot one trivial prompt to confirm it is installed and logged in. If that fails, the page shows a "Copilot not connected" badge (hover for the reason) and the Auto-review buttons are hidden. Fix the problem and restart the server.
+
+The dashboard's `GITHUB_TOKEN` is not passed to Copilot, which uses its own login. The agent runs in an empty temp folder with shell and file-write access denied, and only sees the diff.

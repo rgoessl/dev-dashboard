@@ -1,5 +1,6 @@
 const http = require("http");
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
 const { execFileSync, spawn } = require("child_process");
 
@@ -28,6 +29,19 @@ const POLL_MS = Math.max(Number(process.env.POLL_SECONDS) || 30, 10) * 1000;
 const QUERY = process.env.PR_QUERY || "is:pr is:open review-requested:@me archived:false draft:false";
 const MY_QUERY = process.env.MY_PR_QUERY || "is:pr is:open author:@me archived:false";
 const GRAPHQL = process.env.GITHUB_GRAPHQL_URL || (/\/v3$/.test(API) ? API.replace(/\/v3$/, "/graphql") : `${API}/graphql`);
+const TRANSLATION_BOT = (process.env.TRANSLATION_BOT || "translation-import-export[bot]").toLowerCase();
+const REVIEW_PROMPT = path.join(__dirname, "prompts", "translation-review.md");
+const MAX_DIFF_CHARS = 400_000;
+const REVIEW_TIMEOUT_MS = 10 * 60_000;
+// Empty value omits the flag. Values go into a shell command on Windows, so restrict the characters.
+const TRANSLATION_REVIEW_MODEL = process.env.TRANSLATION_REVIEW_MODEL ?? "auto";
+const TRANSLATION_REVIEW_EFFORT = process.env.TRANSLATION_REVIEW_EFFORT ?? "";
+for (const v of [TRANSLATION_REVIEW_MODEL, TRANSLATION_REVIEW_EFFORT]) {
+  if (!/^[\w.-]*$/.test(v)) {
+    console.error(`Invalid translation review setting: ${v}`);
+    process.exit(1);
+  }
+}
 
 if (!TOKEN) {
   console.error("No GitHub token found. Set GITHUB_TOKEN in .env (see README) or run 'gh auth login'.");
@@ -37,18 +51,23 @@ if (!TOKEN) {
 let state = { prs: [], mine: [], merged: [], error: null, updatedAt: null };
 let lastPayload = "";
 const clients = new Set();
+// Review drafts by PR id, in memory only: { status: running|done|error|publishing|published, text?, error?, url? }
+const drafts = new Map();
+let copilot = { status: "checking", reason: null };
+// ok | readonly | unknown (fine-grained tokens expose no scopes, so write access can't be verified)
+let githubWrite = { status: "unknown", reason: null };
 
-async function ghGet(url) {
-  const res = await fetch(url, {
-    headers: {
-      Authorization: `Bearer ${TOKEN}`,
-      Accept: "application/vnd.github+json",
-      "X-GitHub-Api-Version": "2022-11-28",
-      "User-Agent": "pr-review-dashboard",
-    },
-  });
+const GH_HEADERS = {
+  Authorization: `Bearer ${TOKEN}`,
+  Accept: "application/vnd.github+json",
+  "X-GitHub-Api-Version": "2022-11-28",
+  "User-Agent": "pr-review-dashboard",
+};
+
+async function ghGet(url, { accept, text = false } = {}) {
+  const res = await fetch(url, { headers: accept ? { ...GH_HEADERS, Accept: accept } : GH_HEADERS });
   if (!res.ok) throw new Error(`GitHub API ${res.status}: ${(await res.text()).slice(0, 200)}`);
-  return res.json();
+  return text ? res.text() : res.json();
 }
 
 // Search results lack diff size, so fetch it per PR and reuse until the PR is updated.
@@ -76,6 +95,7 @@ async function fetchPRs() {
     repo: i.repository_url.split("/repos/")[1],
     number: i.number,
     author: i.user && i.user.login,
+    translation: !!i.user && i.user.login.toLowerCase() === TRANSLATION_BOT,
     avatar: i.user && i.user.avatar_url,
     labels: i.labels.map((l) => ({ name: l.name, color: l.color })),
     comments: i.comments,
@@ -206,11 +226,15 @@ async function fetchMine() {
   });
 }
 
+function payload() {
+  return JSON.stringify({ ...state, drafts: Object.fromEntries(drafts), copilot, githubWrite });
+}
+
 function broadcast() {
-  const payload = JSON.stringify(state);
-  if (payload === lastPayload) return;
-  lastPayload = payload;
-  for (const res of clients) res.write(`data: ${payload}\n\n`);
+  const data = payload();
+  if (data === lastPayload) return;
+  lastPayload = data;
+  for (const res of clients) res.write(`data: ${data}\n\n`);
 }
 
 async function poll() {
@@ -223,6 +247,10 @@ async function poll() {
     error: errors.join(" | ") || null,
     updatedAt: new Date().toISOString(),
   };
+  if (prs.status === "fulfilled") {
+    const live = new Set(state.prs.map((p) => p.id));
+    for (const [id, d] of drafts) if (!live.has(id) && d.status !== "running") drafts.delete(id);
+  }
   // updatedAt changes every poll; compare on content only
   const { updatedAt, ...rest } = state;
   const key = JSON.stringify(rest);
@@ -230,6 +258,200 @@ async function poll() {
     poll.lastKey = key;
     lastPayload = "";
     broadcast();
+  }
+}
+
+function killTree(child) {
+  if (process.platform === "win32") spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+  else child.kill("SIGKILL");
+}
+
+// JSON output separates the final answer from intermediate narration like "I'm reading the files first".
+function finalAnswer(out) {
+  let last = "";
+  let final = "";
+  for (const line of out.split("\n")) {
+    let ev;
+    try {
+      ev = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (ev.type !== "assistant.message" || !ev.data.content) continue;
+    last = ev.data.content;
+    if (ev.data.phase === "final_answer") final = ev.data.content;
+  }
+  return (final || last).trim();
+}
+
+// The agent gets no allow rules, so non-interactive mode denies every tool except reading the working directory.
+function runCopilot(cwd, prompt = "Read prompt.md and follow its instructions to review review.diff.", timeoutMs = REVIEW_TIMEOUT_MS) {
+  return new Promise((resolve, reject) => {
+    const win = process.platform === "win32";
+    const args = ["-p", win ? `"${prompt}"` : prompt, "--output-format=json", "--no-custom-instructions", "--no-ask-user", "--disable-builtin-mcps", "--deny-tool=shell", "--deny-tool=write"];
+    if (TRANSLATION_REVIEW_MODEL) args.push(`--model=${TRANSLATION_REVIEW_MODEL}`);
+    // The CLI rejects a reasoning effort together with the auto model.
+    if (TRANSLATION_REVIEW_EFFORT && TRANSLATION_REVIEW_MODEL !== "auto") args.push(`--reasoning-effort=${TRANSLATION_REVIEW_EFFORT}`);
+    const env = { ...process.env };
+    // The dashboard token may lack Copilot access; let the CLI use its own login.
+    delete env.GITHUB_TOKEN;
+    delete env.GH_TOKEN;
+    const opts = { cwd, env, stdio: ["ignore", "pipe", "pipe"] };
+    // npm's Windows shim is a .cmd file, which needs a shell; all args here are constants.
+    const child = win ? spawn(`copilot ${args.join(" ")}`, { ...opts, shell: true }) : spawn("copilot", args, opts);
+    let out = "";
+    let err = "";
+    child.stdout.on("data", (c) => (out += c));
+    child.stderr.on("data", (c) => (err += c));
+    const timer = setTimeout(() => {
+      killTree(child);
+      reject(new Error("Review timed out"));
+    }, timeoutMs);
+    child.on("error", (e) => {
+      clearTimeout(timer);
+      reject(e.code === "ENOENT" ? new Error("Copilot CLI not found. Install @github/copilot and run 'copilot login'.") : e);
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      const text = finalAnswer(out);
+      if (code === 0 && text) resolve(text);
+      else reject(new Error(err.trim().slice(-300) || `Copilot CLI exited with code ${code}`));
+    });
+  });
+}
+
+async function checkGithubWrite() {
+  try {
+    const res = await fetch(`${API}/user`, { headers: GH_HEADERS });
+    const header = res.headers.get("x-oauth-scopes");
+    if (!res.ok || header === null) return;
+    const scopes = header.split(",").map((s) => s.trim());
+    if (scopes.includes("repo") || scopes.includes("public_repo")) githubWrite = { status: "ok", reason: null };
+    else githubWrite = { status: "readonly", reason: `Token scopes: ${header || "none"}. Publishing needs the 'repo' scope.` };
+  } catch {}
+  broadcast();
+}
+
+// There is no offline login check for the CLI, so send a trivial prompt (uses a small amount of Copilot quota).
+async function checkCopilot() {
+  try {
+    await runCopilot(os.tmpdir(), "Reply with the single word OK.", 60_000);
+    copilot = { status: "ok", reason: null };
+  } catch (e) {
+    copilot = { status: "error", reason: e.message };
+    console.warn(`Copilot not connected: ${e.message}`);
+  }
+  broadcast();
+}
+
+async function runReview(pr) {
+  const set = (d) => {
+    drafts.set(pr.id, d);
+    broadcast();
+  };
+  set({ status: "running" });
+  let dir;
+  try {
+    let diff = await ghGet(`${API}/repos/${pr.repo}/pulls/${pr.number}`, { accept: "application/vnd.github.diff", text: true });
+    if (diff.length > MAX_DIFF_CHARS) diff = `${diff.slice(0, MAX_DIFF_CHARS)}\n[diff truncated: too large to include in full]\n`;
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "pr-review-"));
+    fs.copyFileSync(REVIEW_PROMPT, path.join(dir, "prompt.md"));
+    fs.writeFileSync(path.join(dir, "review.diff"), diff);
+    set({ status: "done", text: await runCopilot(dir) });
+  } catch (e) {
+    set({ status: "error", error: e.message });
+  } finally {
+    if (dir) {
+      try {
+        fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+      } catch {}
+    }
+  }
+}
+
+async function publishReview(pr, body, event) {
+  const res = await fetch(`${API}/repos/${pr.repo}/pulls/${pr.number}/reviews`, {
+    method: "POST",
+    headers: { ...GH_HEADERS, "Content-Type": "application/json" },
+    body: JSON.stringify({ body, event }),
+  });
+  if (!res.ok) throw new Error(`GitHub API ${res.status}: ${(await res.text()).slice(0, 200)}`);
+  return (await res.json()).html_url;
+}
+
+function readJson(req, limit = 1_000_000) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on("data", (c) => {
+      size += c.length;
+      if (size > limit) {
+        reject(new Error("Request too large"));
+        req.destroy();
+      } else chunks.push(c);
+    });
+    req.on("end", () => {
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+      } catch (e) {
+        reject(e);
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
+// Host check blocks DNS rebinding; the JSON content type forces a CORS preflight for cross-site pages.
+function isLocalRequest(req) {
+  const host = req.headers.host;
+  const ok = host === `localhost:${PORT}` || host === `127.0.0.1:${PORT}`;
+  const originOk = !req.headers.origin || req.headers.origin === `http://${host}`;
+  return ok && originOk && /^application\/json\b/.test(req.headers["content-type"] || "");
+}
+
+async function handleReviewApi(req, res, action) {
+  const send = (code, obj) => res.writeHead(code, { "Content-Type": "application/json" }).end(JSON.stringify(obj));
+  if (!isLocalRequest(req)) return send(403, { error: "Forbidden" });
+  let body;
+  try {
+    body = await readJson(req);
+  } catch {
+    return send(400, { error: "Invalid request" });
+  }
+  const pr = state.prs.find((p) => p.id === body.id && p.translation);
+  if (!pr) return send(404, { error: "Not a translation PR in the current list" });
+  const draft = drafts.get(pr.id);
+  const busy = draft && (draft.status === "running" || draft.status === "publishing");
+
+  if (action === "start") {
+    if (copilot.status !== "ok") return send(409, { error: "Copilot not connected" });
+    if (busy) return send(409, { error: "Already in progress" });
+    runReview(pr);
+    return send(202, {});
+  }
+  if (action === "discard") {
+    if (busy) return send(409, { error: "Already in progress" });
+    drafts.delete(pr.id);
+    broadcast();
+    return send(200, {});
+  }
+  // publish
+  if (githubWrite.status === "readonly") return send(403, { error: "GitHub token has no write access" });
+  if (!draft || draft.status !== "done") return send(409, { error: "No draft to publish" });
+  if (typeof body.text !== "string" || !body.text.trim() || body.text.length > 65000) return send(400, { error: "Invalid review text" });
+  const event = body.event || "COMMENT";
+  if (!["COMMENT", "APPROVE", "REQUEST_CHANGES"].includes(event)) return send(400, { error: "Invalid review type" });
+  drafts.set(pr.id, { status: "publishing", text: body.text });
+  broadcast();
+  try {
+    const url = await publishReview(pr, body.text, event);
+    drafts.set(pr.id, { status: "published", url });
+    broadcast();
+    send(200, {});
+  } catch (e) {
+    drafts.set(pr.id, draft);
+    broadcast();
+    send(502, { error: e.message });
   }
 }
 
@@ -242,9 +464,11 @@ const server = http.createServer((req, res) => {
       "Cache-Control": "no-cache",
       Connection: "keep-alive",
     });
-    res.write(`data: ${JSON.stringify(state)}\n\n`);
+    res.write(`data: ${payload()}\n\n`);
     clients.add(res);
     req.on("close", () => clients.delete(res));
+  } else if (req.method === "POST" && /^\/api\/review\/(start|publish|discard)$/.test(req.url)) {
+    handleReviewApi(req, res, req.url.split("/").pop());
   } else if (req.url === "/" || req.url === "/index.html") {
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
     fs.createReadStream(INDEX).pipe(res);
@@ -268,4 +492,6 @@ server.listen(PORT, "127.0.0.1", () => {
   }
   poll();
   setInterval(poll, POLL_MS);
+  checkCopilot();
+  checkGithubWrite();
 });

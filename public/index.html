@@ -30,6 +30,9 @@
   #status::before { content: ""; display: inline-block; width: .5rem; height: .5rem; border-radius: 50%; background: var(--amber); margin-right: .4rem; }
   #status.live::before { background: var(--green); }
   #status.err::before { background: var(--red); }
+  #copilot-status { font-size: .8rem; color: var(--red); padding: .2rem .6rem; border: 1px solid var(--red); border-radius: 1rem; background: var(--card); }
+  #copilot-status.checking { color: var(--muted); border-color: var(--border); }
+  #github-status { font-size: .8rem; color: var(--amber); padding: .2rem .6rem; border: 1px solid var(--amber); border-radius: 1rem; background: var(--card); }
   #error { color: var(--red); margin: 1rem 0; }
   h2 { font-size: 1.1rem; margin: 2rem 0 .5rem; }
   h3 span { color: var(--muted); font-weight: 400; }
@@ -100,6 +103,19 @@
   .badge.commented { background: var(--accent); }
   .badge.changes { background: var(--red); }
   .badge.approved { background: var(--green); }
+  li.has-review { flex-wrap: wrap; }
+  .review-box { flex: 0 0 100%; display: flex; flex-direction: column; align-items: flex-start; gap: .4rem; }
+  .review-row { display: flex; align-items: center; gap: .5rem; }
+  .review-text { width: 100%; min-height: 12rem; resize: vertical; padding: .5rem; font: .8rem/1.4 ui-monospace, "Cascadia Mono", Consolas, monospace; color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: 6px; }
+  .review-msg { font-size: .8rem; color: var(--muted); }
+  .review-msg.err { color: var(--red); }
+  .split-btn { position: relative; display: inline-flex; }
+  .split-btn > .copy-btn:first-child { border-radius: 1rem 0 0 1rem; }
+  .split-btn > .caret { border-radius: 0 1rem 1rem 0; border-left: 0; padding: .2rem .5rem; }
+  .split-menu { position: absolute; top: 100%; left: 0; z-index: 5; margin-top: 2px; display: flex; flex-direction: column; background: var(--card); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 4px 12px #0003; overflow: hidden; }
+  .split-menu[hidden] { display: none; }
+  .split-item { font: inherit; font-size: .8rem; text-align: left; white-space: nowrap; padding: .45rem .9rem; border: 0; background: none; color: var(--text); cursor: pointer; }
+  .split-item:hover { background: var(--subtle); color: var(--accent); }
   .actions { display: flex; align-items: center; gap: .5rem; }
   #notify { font: inherit; font-size: .8rem; color: var(--accent); background: var(--card); border: 1px solid var(--accent); border-radius: 1rem; padding: .2rem .7rem; cursor: pointer; }
   #notify:hover { background: var(--accent); color: #fff; }
@@ -110,6 +126,8 @@
   <h1>PR dashboard</h1>
   <div class="actions">
     <button id="notify" hidden>Enable notifications</button>
+    <span id="copilot-status" hidden></span>
+    <span id="github-status" hidden>GitHub token is read-only</span>
     <span id="status">connecting…</span>
   </div>
 </header>
@@ -133,6 +151,20 @@ const groupsEl = document.getElementById("groups");
 const statusEl = document.getElementById("status");
 const seen = new Set();
 let first = true;
+let drafts = {};
+let copilotOk = false;
+let canPublish = true;
+const edits = new Map();
+const PUBLISH_MENU = [
+  ["APPROVE", "Publish as approval"],
+  ["REQUEST_CHANGES", "Publish as changes requested"],
+];
+
+function closeMenus() {
+  document.querySelectorAll(".split-menu").forEach((m) => { m.hidden = true; });
+}
+document.addEventListener("click", closeMenus);
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeMenus(); });
 
 const notifyBtn = document.getElementById("notify");
 function updateNotifyBtn() {
@@ -213,6 +245,19 @@ function ago(iso) {
 }
 
 function render(state) {
+  drafts = state.drafts || {};
+  const cp = state.copilot || { status: "checking" };
+  copilotOk = cp.status === "ok";
+  const cpEl = document.getElementById("copilot-status");
+  cpEl.hidden = copilotOk;
+  cpEl.className = cp.status === "checking" ? "checking" : "";
+  cpEl.textContent = cp.status === "checking" ? "Checking Copilot\u2026" : "Copilot not connected";
+  cpEl.title = cp.reason || "";
+  const gw = state.githubWrite || { status: "unknown" };
+  canPublish = gw.status !== "readonly";
+  const gwEl = document.getElementById("github-status");
+  gwEl.hidden = canPublish;
+  gwEl.title = gw.reason || "";
   document.getElementById("error").textContent = state.error || "";
   document.getElementById("count").textContent = state.prs.length || "";
   document.getElementById("empty").hidden = state.prs.length > 0 || !state.updatedAt;
@@ -450,7 +495,125 @@ function renderPR(pr) {
   li.append(img, body);
   const stat = diffstat(pr);
   if (stat) li.append(stat);
+  if (pr.translation && copilotOk) {
+    li.classList.add("has-review");
+    li.append(renderReview(pr));
+  }
   return li;
+}
+
+async function reviewAction(action, id, text, event) {
+  const res = await fetch(`/api/review/${action}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id, text, event }),
+  });
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);
+}
+
+function renderReview(pr) {
+  const d = drafts[pr.id];
+  const box = document.createElement("div");
+  box.className = "review-box";
+  const msg = document.createElement("span");
+  msg.className = "review-msg";
+  const row = document.createElement("div");
+  row.className = "review-row";
+
+  const attempt = async (run, ...btns) => {
+    btns.forEach((b) => { b.disabled = true; });
+    msg.className = "review-msg";
+    try {
+      await run();
+    } catch (e) {
+      msg.className = "review-msg err";
+      msg.textContent = e.message;
+      btns.forEach((b) => { b.disabled = false; });
+    }
+  };
+  const button = (label, run) => {
+    const b = document.createElement("button");
+    b.className = "copy-btn";
+    b.textContent = label;
+    b.addEventListener("click", () => attempt(run, b));
+    return b;
+  };
+
+  if (!d) {
+    row.append(button("Auto-review", () => reviewAction("start", pr.id)));
+  } else if (d.status === "running") {
+    msg.textContent = "Reviewing\u2026 this can take a few minutes.";
+  } else if (d.status === "publishing") {
+    msg.textContent = "Publishing\u2026";
+  } else if (d.status === "published") {
+    msg.textContent = "Review published ";
+    if (d.url && d.url.startsWith("https://")) {
+      const a = document.createElement("a");
+      a.href = d.url;
+      a.textContent = "(view)";
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      msg.append(a);
+    }
+    row.append(button("Dismiss", () => reviewAction("discard", pr.id)));
+  } else if (d.status === "error") {
+    msg.className = "review-msg err";
+    msg.textContent = `Review failed: ${d.error}`;
+    row.append(button("Retry", () => reviewAction("start", pr.id)), button("Dismiss", () => reviewAction("discard", pr.id)));
+  } else {
+    const label = document.createElement("span");
+    label.className = "review-msg";
+    label.textContent = "Draft review (not published). Edit before publishing if needed.";
+    const ta = document.createElement("textarea");
+    ta.className = "review-text";
+    ta.value = edits.get(pr.id) ?? d.text;
+    ta.addEventListener("input", () => edits.set(pr.id, ta.value));
+    box.append(label, ta);
+    const publish = async (event) => {
+      await reviewAction("publish", pr.id, ta.value, event);
+      edits.delete(pr.id);
+    };
+    const split = document.createElement("div");
+    split.className = "split-btn";
+    const main = button("Publish as comment", () => publish("COMMENT"));
+    const caret = document.createElement("button");
+    caret.className = "copy-btn caret";
+    caret.textContent = "\u25BE";
+    caret.title = "More publish options";
+    caret.setAttribute("aria-haspopup", "menu");
+    const menu = document.createElement("div");
+    menu.className = "split-menu";
+    menu.hidden = true;
+    menu.setAttribute("role", "menu");
+    for (const [event, text] of PUBLISH_MENU) {
+      const item = document.createElement("button");
+      item.className = "split-item";
+      item.setAttribute("role", "menuitem");
+      item.textContent = text;
+      item.addEventListener("click", () => {
+        menu.hidden = true;
+        attempt(() => publish(event), main, caret);
+      });
+      menu.append(item);
+    }
+    caret.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const open = menu.hidden;
+      closeMenus();
+      menu.hidden = !open;
+    });
+    split.append(main, caret, menu);
+    row.append(
+      ...(canPublish ? [split] : []),
+      button("Discard", async () => {
+        await reviewAction("discard", pr.id);
+        edits.delete(pr.id);
+      }),
+    );
+  }
+  row.append(msg);
+  box.append(row);
+  return box;
 }
 
 const es = new EventSource("/events");
