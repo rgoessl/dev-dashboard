@@ -3,6 +3,16 @@ const fs = require("fs");
 const path = require("path");
 const { execFileSync, spawn } = require("child_process");
 
+// Minimal .env loader (Node 18 has no built-in); real environment variables take precedence.
+try {
+  for (const line of fs.readFileSync(path.join(__dirname, ".env"), "utf8").split(/\r?\n/)) {
+    const m = line.match(/^\s*(?:export\s+)?([A-Za-z_]\w*)\s*=\s*(.*?)\s*$/);
+    if (!m) continue;
+    const val = m[2].replace(/^(["'])(.*)\1$/, "$2");
+    if (!(m[1] in process.env)) process.env[m[1]] = val;
+  }
+} catch {}
+
 function ghCliToken() {
   try {
     return execFileSync("gh", ["auth", "token"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
@@ -20,7 +30,7 @@ const MY_QUERY = process.env.MY_PR_QUERY || "is:pr is:open author:@me archived:f
 const GRAPHQL = process.env.GITHUB_GRAPHQL_URL || (/\/v3$/.test(API) ? API.replace(/\/v3$/, "/graphql") : `${API}/graphql`);
 
 if (!TOKEN) {
-  console.error("Set GITHUB_TOKEN or run 'gh auth login' (needs 'repo' scope for private repos).");
+  console.error("No GitHub token found. Set GITHUB_TOKEN in .env (see README) or run 'gh auth login'.");
   process.exit(1);
 }
 
