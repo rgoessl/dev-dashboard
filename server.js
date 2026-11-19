@@ -1,7 +1,7 @@
 const http = require("http");
 const fs = require("fs");
 const path = require("path");
-const { execFileSync } = require("child_process");
+const { execFileSync, spawn } = require("child_process");
 
 function ghCliToken() {
   try {
@@ -247,7 +247,15 @@ setInterval(() => clients.forEach((r) => r.write(": ping\n\n")), 25000);
 
 // Bind to loopback only; the page exposes private PR data.
 server.listen(PORT, "127.0.0.1", () => {
-  console.log(`Dashboard: http://localhost:${PORT}`);
+  const url = `http://localhost:${PORT}`;
+  console.log(`Dashboard: ${url}`);
+  if (process.argv.includes("--open")) {
+    const [cmd, args] =
+      process.platform === "win32" ? ["cmd", ["/c", "start", "", url]]
+      : process.platform === "darwin" ? ["open", [url]]
+      : ["xdg-open", [url]];
+    spawn(cmd, args, { stdio: "ignore", detached: true }).on("error", () => {}).unref();
+  }
   poll();
   setInterval(poll, POLL_MS);
 });
