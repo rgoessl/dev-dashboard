@@ -160,6 +160,47 @@ const PUBLISH_MENU = [
   ["REQUEST_CHANGES", "Publish as changes requested"],
 ];
 
+const SNOOZE_KEY = "snoozedPRs";
+let lastState = null;
+
+function loadSnoozes() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(SNOOZE_KEY)) || {};
+    return Object.fromEntries(Object.entries(stored).filter(([, until]) => until > Date.now()));
+  } catch {
+    return {};
+  }
+}
+let snoozes = loadSnoozes();
+
+function isSnoozed(id) {
+  return (snoozes[id] || 0) > Date.now();
+}
+
+function nextMidnight() {
+  const d = new Date();
+  d.setHours(24, 0, 0, 0);
+  return d.getTime();
+}
+
+function snooze(id) {
+  snoozes[id] = nextMidnight();
+  try {
+    localStorage.setItem(SNOOZE_KEY, JSON.stringify(snoozes));
+  } catch {}
+  render(lastState);
+}
+
+// Re-render at midnight so an open tab brings snoozed PRs back.
+function scheduleMidnight() {
+  setTimeout(() => {
+    snoozes = loadSnoozes();
+    if (lastState) render(lastState);
+    scheduleMidnight();
+  }, nextMidnight() - Date.now() + 1000);
+}
+scheduleMidnight();
+
 function closeMenus() {
   document.querySelectorAll(".split-menu").forEach((m) => { m.hidden = true; });
 }
@@ -226,6 +267,7 @@ const TWO_WEEKS_MS = 14 * 24 * 3600 * 1000;
 const GROUPS = [
   { key: "active", title: "Active", open: true },
   { key: "bots", title: "Bots", open: true },
+  { key: "team", title: "Team", open: true },
   { key: "old", title: "Old (opened more than 2 weeks ago)", open: false },
   { key: "dependabot", title: "Dependabot", open: false },
 ];
@@ -235,6 +277,7 @@ function groupOf(pr) {
   if (/^dependabot/i.test(pr.author || "")) return "dependabot";
   if (/\[bot\]$/i.test(pr.author || "")) return "bots";
   if (Date.now() - new Date(pr.createdAt) > TWO_WEEKS_MS) return "old";
+  if (pr.viaTeam) return "team";
   return "active";
 }
 
@@ -245,6 +288,10 @@ function ago(iso) {
 }
 
 function render(state) {
+  lastState = state;
+  // Snoozed PRs count as already seen, so they don't notify as new when they come back.
+  for (const pr of state.prs) if (isSnoozed(pr.id)) seen.add(pr.id);
+  const visible = state.prs.filter((pr) => !isSnoozed(pr.id));
   drafts = state.drafts || {};
   const cp = state.copilot || { status: "checking" };
   copilotOk = cp.status === "ok";
@@ -259,15 +306,15 @@ function render(state) {
   gwEl.hidden = canPublish;
   gwEl.title = gw.reason || "";
   document.getElementById("error").textContent = state.error || "";
-  document.getElementById("count").textContent = state.prs.length || "";
-  document.getElementById("empty").hidden = state.prs.length > 0 || !state.updatedAt;
-  document.title = (state.prs.length ? `(${state.prs.length}) ` : "") + "PRs awaiting my review";
+  document.getElementById("count").textContent = visible.length || "";
+  document.getElementById("empty").hidden = visible.length > 0 || !state.updatedAt;
+  document.title = (visible.length ? `(${visible.length}) ` : "") + "PRs awaiting my review";
 
-  if (!first) notifyNew(state.prs.filter((pr) => !seen.has(pr.id)));
+  if (!first) notifyNew(visible.filter((pr) => !seen.has(pr.id)));
   notifyMine(state.mine || [], !first);
 
-  const byGroup = { active: [], bots: [], old: [], dependabot: [] };
-  for (const pr of state.prs) byGroup[groupOf(pr)].push(pr);
+  const byGroup = { active: [], bots: [], team: [], old: [], dependabot: [] };
+  for (const pr of visible) byGroup[groupOf(pr)].push(pr);
 
   groupsEl.replaceChildren(...GROUPS.filter((g) => byGroup[g.key].length).map((g) => {
     const details = document.createElement("details");
@@ -495,6 +542,13 @@ function renderPR(pr) {
   li.append(img, body);
   const stat = diffstat(pr);
   if (stat) li.append(stat);
+  const snoozeBtn = document.createElement("button");
+  snoozeBtn.className = "copy-btn";
+  snoozeBtn.textContent = "Snooze";
+  snoozeBtn.title = "Hide until midnight";
+  if (!stat) snoozeBtn.style.marginLeft = "auto";
+  snoozeBtn.addEventListener("click", () => snooze(pr.id));
+  li.append(snoozeBtn);
   if (pr.translation && copilotOk) {
     li.classList.add("has-review");
     li.append(renderReview(pr));

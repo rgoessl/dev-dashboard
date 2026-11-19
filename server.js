@@ -76,16 +76,23 @@ async function diffSize(item) {
   const key = `${item.id}:${item.updated_at}`;
   if (!sizeCache.has(key)) {
     const pr = await ghGet(item.pull_request.url).catch(() => null);
-    if (!pr) return { additions: null, deletions: null };
-    sizeCache.set(key, { additions: pr.additions, deletions: pr.deletions });
+    if (!pr) return { additions: null, deletions: null, requested: null };
+    const requested = (pr.requested_reviewers || []).map((u) => u.login.toLowerCase());
+    sizeCache.set(key, { additions: pr.additions, deletions: pr.deletions, requested });
   }
   return sizeCache.get(key);
+}
+
+let myLogin = null;
+async function getMyLogin() {
+  if (!myLogin) myLogin = ((await ghGet(`${API}/user`).catch(() => null))?.login || "").toLowerCase();
+  return myLogin;
 }
 
 async function fetchPRs() {
   const url = `${API}/search/issues?per_page=100&sort=updated&order=desc&q=${encodeURIComponent(QUERY)}`;
   const data = await ghGet(url);
-  const sizes = await Promise.all(data.items.map(diffSize));
+  const [me, ...sizes] = await Promise.all([getMyLogin(), ...data.items.map(diffSize)]);
   const live = new Set(data.items.map((i) => `${i.id}:${i.updated_at}`));
   for (const k of sizeCache.keys()) if (!live.has(k)) sizeCache.delete(k);
   return data.items.map((i, n) => ({
@@ -103,6 +110,8 @@ async function fetchPRs() {
     updatedAt: i.updated_at,
     additions: sizes[n].additions,
     deletions: sizes[n].deletions,
+    // Shows up in the review list only because one of my teams was requested; unknown data counts as direct.
+    viaTeam: !!me && !!sizes[n].requested && !sizes[n].requested.includes(me),
   }));
 }
 
