@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PRs awaiting my review</title>
+<title>Dev Dashboard</title>
 <style>
   :root {
     color-scheme: light dark;
@@ -123,7 +123,7 @@
 </head>
 <body>
 <header>
-  <h1>PR dashboard</h1>
+  <h1>Dev Dashboard</h1>
   <div class="actions">
     <button id="notify" hidden>Enable notifications</button>
     <span id="copilot-status" hidden></span>
@@ -219,7 +219,60 @@ updateNotifyBtn();
 
 const CI_TITLE = { passed: "CI passed", failed: "CI failed", running: "CI running", approval: "CI is waiting for workflow approval" };
 
+const TITLE = "Dev Dashboard";
+const faviconEl = document.createElement("link");
+faviconEl.rel = "icon";
+document.head.append(faviconEl);
+let unread = false;
+let hasReady = false;
+let vaporAngle = 0;
+let vaporTimer = null;
+
+function faviconHref(alert, angle) {
+  const fill = angle === null ? "#0969da" : "url(#v)";
+  const grad = angle === null ? "" : `<defs><linearGradient id='v' gradientTransform='rotate(${angle} .5 .5)'><stop offset='0' stop-color='#ff71ce'/><stop offset='.35' stop-color='#01cdfe'/><stop offset='.7' stop-color='#05ffa1'/><stop offset='1' stop-color='#b967ff'/></linearGradient></defs>`;
+  const dot = alert ? "<circle cx='24' cy='8' r='7' fill='#e5534b' stroke='#fff' stroke-width='2'/>" : "";
+  const svg = `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'>${grad}<rect width='32' height='32' rx='7' fill='${fill}'/><path d='M8 10h16M8 16h16M8 22h10' stroke='#fff' stroke-width='3' stroke-linecap='round'/>${dot}</svg>`;
+  return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+}
+
+function updateFavicon() {
+  faviconEl.href = faviconHref(unread, hasReady ? vaporAngle : null);
+}
+
+// Redrawing the icon is the only way to animate it; browsers don't run SVG animation in favicons.
+function setReady(on) {
+  if (on === hasReady) return;
+  hasReady = on;
+  clearInterval(vaporTimer);
+  if (on && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    vaporTimer = setInterval(() => {
+      vaporAngle = (vaporAngle + 20) % 360;
+      updateFavicon();
+    }, 150);
+  }
+  updateFavicon();
+}
+
+function showUnread(on) {
+  unread = on;
+  document.title = on ? `\u25CF ${TITLE}` : TITLE;
+  updateFavicon();
+}
+showUnread(false);
+
+// Any notification raised while the page is hidden or unfocused marks the page unread until it is next viewed.
+function markUnread() {
+  if (document.hidden || !document.hasFocus()) showUnread(true);
+}
+function markVisited() {
+  if (unread && !document.hidden) showUnread(false);
+}
+window.addEventListener("focus", markVisited);
+document.addEventListener("visibilitychange", markVisited);
+
 function notify(title, body, url, tag) {
+  markUnread();
   if (!("Notification" in window) || Notification.permission !== "granted") return;
   const n = new Notification(title, { body, tag, renotify: true });
   n.onclick = () => {
@@ -308,7 +361,6 @@ function render(state) {
   document.getElementById("error").textContent = state.error || "";
   document.getElementById("count").textContent = visible.length || "";
   document.getElementById("empty").hidden = visible.length > 0 || !state.updatedAt;
-  document.title = (visible.length ? `(${visible.length}) ` : "") + "PRs awaiting my review";
 
   if (!first) notifyNew(visible.filter((pr) => !seen.has(pr.id)));
   notifyMine(state.mine || [], !first);
@@ -329,6 +381,7 @@ function render(state) {
   }));
   if (state.updatedAt && !state.error) first = false;
   renderMine(state.mine || []);
+  setReady((state.mine || []).some((pr) => pr.ready));
   renderMerged(state.merged || []);
 }
 
