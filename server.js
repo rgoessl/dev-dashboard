@@ -119,7 +119,7 @@ const MINE_GQL = `query($q: String!) {
   search(query: $q, type: ISSUE, first: 100) {
     nodes {
       ... on PullRequest {
-        id number title url isDraft createdAt updatedAt mergeStateStatus reviewDecision
+        id number title url isDraft createdAt updatedAt mergeable reviewDecision
         repository { nameWithOwner }
         author { login }
         commits(last: 1) { nodes { commit {
@@ -164,6 +164,7 @@ function reviewers(pr) {
 }
 
 // Requires an actual approval: branches without protection report CLEAN even when nobody has reviewed.
+// mergeStateStatus is not used: GraphQL reports BLOCKED for approved, green PRs that REST calls "clean".
 function isReady(pr, ci, revs) {
   return (
     !pr.isDraft &&
@@ -172,7 +173,7 @@ function isReady(pr, ci, revs) {
     !revs.some((r) => r.status === "changes") &&
     pr.reviewDecision !== "REVIEW_REQUIRED" &&
     pr.reviewDecision !== "CHANGES_REQUESTED" &&
-    ["CLEAN", "HAS_HOOKS", "UNKNOWN"].includes(pr.mergeStateStatus)
+    pr.mergeable !== "CONFLICTING"
   );
 }
 
