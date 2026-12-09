@@ -40,7 +40,7 @@ Set these in `.env` or as environment variables. All are optional.
 | `GITHUB_API_URL` | `https://api.github.com` | API URL, for GitHub Enterprise |
 | `GITHUB_GRAPHQL_URL` | derived from API URL | GraphQL URL override |
 | `PORT` | `3000` | Local port (bound to 127.0.0.1 only) |
-| `POLL_SECONDS` | `30` | Refresh interval (minimum 10) |
+| `POLL_SECONDS` | `60` | Refresh interval (minimum 10) |
 | `PR_QUERY` | `is:pr is:open review-requested:@me archived:false draft:false` | Search for PRs awaiting your review |
 | `MY_PR_QUERY` | `is:pr is:open author:@me archived:false` | Search for your own PRs |
 | `TRANSLATION_BOT` | `translation-import-export[bot]` | PR author that gets the auto-review button |

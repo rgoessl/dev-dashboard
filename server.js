@@ -25,7 +25,7 @@ function ghCliToken() {
 const TOKEN = process.env.GITHUB_TOKEN || ghCliToken();
 const API = (process.env.GITHUB_API_URL || "https://api.github.com").replace(/\/$/, "");
 const PORT = Number(process.env.PORT) || 3000;
-const POLL_MS = Math.max(Number(process.env.POLL_SECONDS) || 30, 10) * 1000;
+const POLL_MS = Math.max(Number(process.env.POLL_SECONDS) || 60, 10) * 1000;
 const QUERY = process.env.PR_QUERY || "is:pr is:open review-requested:@me archived:false draft:false";
 const MY_QUERY = process.env.MY_PR_QUERY || "is:pr is:open author:@me archived:false";
 const GRAPHQL = process.env.GITHUB_GRAPHQL_URL || (/\/v3$/.test(API) ? API.replace(/\/v3$/, "/graphql") : `${API}/graphql`);
@@ -64,55 +64,95 @@ const GH_HEADERS = {
   "User-Agent": "pr-review-dashboard",
 };
 
+class RateLimitError extends Error {}
+let pausedUntil = 0;
+let backoffMs = 60_000;
+
+function pauseError() {
+  return new RateLimitError(`GitHub rate limit reached; requests paused until ${new Date(pausedUntil).toLocaleTimeString()}`);
+}
+
+function assertNotPaused() {
+  if (Date.now() < pausedUntil) throw pauseError();
+}
+
+// Per GitHub's guidance: wait retry-after, else until x-ratelimit-reset, else back off exponentially from one minute.
+function pauseFor(waitMs) {
+  assertNotPaused();
+  pausedUntil = Date.now() + Math.max(waitMs, 1000) + 1000;
+  throw pauseError();
+}
+
+function checkRateLimit(res, body, what) {
+  if (res.status !== 403 && res.status !== 429) return;
+  const retryAfter = Number(res.headers.get("retry-after"));
+  const reset = Number(res.headers.get("x-ratelimit-reset"));
+  const exhausted = res.headers.get("x-ratelimit-remaining") === "0";
+  if (!retryAfter && !exhausted && !/rate limit/i.test(body)) return;
+  if (Date.now() >= pausedUntil) {
+    console.warn(`Rate limited on ${what}: HTTP ${res.status}, retry-after=${retryAfter || "-"}, remaining=${res.headers.get("x-ratelimit-remaining")}, request id ${res.headers.get("x-github-request-id")}. ${body.slice(0, 160)}`);
+  }
+  if (retryAfter) pauseFor(retryAfter * 1000);
+  if (exhausted && reset) pauseFor(reset * 1000 - Date.now());
+  const wait = backoffMs;
+  if (Date.now() >= pausedUntil) backoffMs = Math.min(backoffMs * 2, 5 * 60_000);
+  pauseFor(wait);
+}
+
 async function ghGet(url, { accept, text = false } = {}) {
+  assertNotPaused();
   const res = await fetch(url, { headers: accept ? { ...GH_HEADERS, Accept: accept } : GH_HEADERS });
-  if (!res.ok) throw new Error(`GitHub API ${res.status}: ${(await res.text()).slice(0, 200)}`);
+  if (!res.ok) {
+    const body = await res.text();
+    checkRateLimit(res, body, url.replace(API, ""));
+    throw new Error(`GitHub API ${res.status}: ${body.slice(0, 200)}`);
+  }
   return text ? res.text() : res.json();
 }
 
-// Search results lack diff size, so fetch it per PR and reuse until the PR is updated.
-const sizeCache = new Map();
-async function diffSize(item) {
-  const key = `${item.id}:${item.updated_at}`;
-  if (!sizeCache.has(key)) {
-    const pr = await ghGet(item.pull_request.url).catch(() => null);
-    if (!pr) return { additions: null, deletions: null, requested: null };
-    const requested = (pr.requested_reviewers || []).map((u) => u.login.toLowerCase());
-    sizeCache.set(key, { additions: pr.additions, deletions: pr.deletions, requested });
+const REVIEW_GQL = `query($q: String!) {
+  viewer { login }
+  search(query: $q, type: ISSUE, first: 100) {
+    nodes {
+      ... on PullRequest {
+        databaseId number title url createdAt updatedAt additions deletions
+        repository { nameWithOwner }
+        author { __typename login avatarUrl }
+        labels(first: 20) { nodes { name color } }
+        comments { totalCount }
+        reviewRequests(first: 30) { nodes { requestedReviewer { __typename ... on User { login } } } }
+      }
+    }
   }
-  return sizeCache.get(key);
-}
+}`;
 
-let myLogin = null;
-async function getMyLogin() {
-  if (!myLogin) myLogin = ((await ghGet(`${API}/user`).catch(() => null))?.login || "").toLowerCase();
-  return myLogin;
-}
-
+// GraphQL also returns diff size and requested reviewers, so one request replaces REST search plus a GET per PR.
 async function fetchPRs() {
-  const url = `${API}/search/issues?per_page=100&sort=updated&order=desc&q=${encodeURIComponent(QUERY)}`;
-  const data = await ghGet(url);
-  const [me, ...sizes] = await Promise.all([getMyLogin(), ...data.items.map(diffSize)]);
-  const live = new Set(data.items.map((i) => `${i.id}:${i.updated_at}`));
-  for (const k of sizeCache.keys()) if (!live.has(k)) sizeCache.delete(k);
-  return data.items.map((i, n) => ({
-    id: i.id,
-    title: i.title,
-    url: i.html_url,
-    repo: i.repository_url.split("/repos/")[1],
-    number: i.number,
-    author: i.user && i.user.login,
-    translation: !!i.user && i.user.login.toLowerCase() === TRANSLATION_BOT,
-    avatar: i.user && i.user.avatar_url,
-    labels: i.labels.map((l) => ({ name: l.name, color: l.color })),
-    comments: i.comments,
-    createdAt: i.created_at,
-    updatedAt: i.updated_at,
-    additions: sizes[n].additions,
-    deletions: sizes[n].deletions,
-    // Shows up in the review list only because one of my teams was requested; unknown data counts as direct.
-    viaTeam: !!me && !!sizes[n].requested && !sizes[n].requested.includes(me),
-  }));
+  const data = await gql(REVIEW_GQL, { q: `${QUERY} sort:updated-desc` });
+  const me = data.viewer.login.toLowerCase();
+  return data.search.nodes.filter((n) => n && n.databaseId).map((pr) => {
+    // GraphQL omits the "[bot]" suffix that REST logins have.
+    const login = pr.author ? (pr.author.__typename === "Bot" ? `${pr.author.login}[bot]` : pr.author.login) : null;
+    const direct = pr.reviewRequests.nodes.some((r) => r.requestedReviewer?.login?.toLowerCase() === me);
+    return {
+      id: pr.databaseId,
+      title: pr.title,
+      url: pr.url,
+      repo: pr.repository.nameWithOwner,
+      number: pr.number,
+      author: login,
+      translation: !!login && login.toLowerCase() === TRANSLATION_BOT,
+      avatar: pr.author && pr.author.avatarUrl,
+      labels: pr.labels.nodes.map((l) => ({ name: l.name, color: l.color })),
+      comments: pr.comments.totalCount,
+      createdAt: pr.createdAt,
+      updatedAt: pr.updatedAt,
+      additions: pr.additions,
+      deletions: pr.deletions,
+      // Listed for review only because one of my teams was requested.
+      viaTeam: !direct,
+    };
+  });
 }
 
 const MINE_GQL = `query($q: String!) {
@@ -178,14 +218,26 @@ function isReady(pr, ci, revs) {
 }
 
 async function gql(query, variables) {
+  assertNotPaused();
   const res = await fetch(GRAPHQL, {
     method: "POST",
     headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json", "User-Agent": "pr-review-dashboard" },
     body: JSON.stringify({ query, variables }),
   });
-  if (!res.ok) throw new Error(`GitHub GraphQL ${res.status}: ${(await res.text()).slice(0, 200)}`);
+  if (!res.ok) {
+    const text = await res.text();
+    checkRateLimit(res, text, "GraphQL");
+    throw new Error(`GitHub GraphQL ${res.status}: ${text.slice(0, 200)}`);
+  }
   const body = await res.json();
-  if (body.errors) throw new Error(`GitHub GraphQL: ${body.errors[0].message}`);
+  if (body.errors) {
+    // The primary GraphQL limit is reported as a 200 with a RATE_LIMITED error.
+    if (body.errors.some((e) => e.type === "RATE_LIMITED")) {
+      const reset = Number(res.headers.get("x-ratelimit-reset"));
+      pauseFor(reset ? reset * 1000 - Date.now() : backoffMs);
+    }
+    throw new Error(`GitHub GraphQL: ${body.errors[0].message}`);
+  }
   return body.data;
 }
 
@@ -247,14 +299,20 @@ function broadcast() {
   for (const res of clients) res.write(`data: ${data}\n\n`);
 }
 
+// One at a time: bursts of simultaneous search requests trip GitHub's secondary limit.
+const settle = (fn) => fn().then((value) => ({ status: "fulfilled", value }), (reason) => ({ status: "rejected", reason }));
+
 async function poll() {
-  const [prs, mine, merged] = await Promise.allSettled([fetchPRs(), fetchMine(), fetchMerged()]);
+  const prs = await settle(fetchPRs);
+  const mine = await settle(fetchMine);
+  const merged = await settle(fetchMerged);
   const errors = [prs, mine, merged].filter((r) => r.status === "rejected").map((r) => r.reason.message);
+  if (!errors.length) backoffMs = 60_000;
   state = {
     prs: prs.status === "fulfilled" ? prs.value : state.prs,
     mine: mine.status === "fulfilled" ? mine.value : state.mine,
     merged: merged.status === "fulfilled" ? merged.value : state.merged,
-    error: errors.join(" | ") || null,
+    error: [...new Set(errors)].join(" | ") || null,
     updatedAt: new Date().toISOString(),
   };
   if (prs.status === "fulfilled") {
